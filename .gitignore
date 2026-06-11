@@ -1,6 +1,7 @@
 target/
-NOTES.md
+NOTES
 NOTES/
+.claude/
 .env
 .rocky
 .rocky-project
