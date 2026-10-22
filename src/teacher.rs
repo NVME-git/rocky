@@ -532,7 +532,6 @@ Rules:
 
     /// Summarise a project's documentation into a few-paragraph context record.
     /// Used by `rocky explore` — runs once per project and on periodic refresh.
-    /// Uses Opus when provider=claude; ignored for Ollama (uses configured model).
     pub fn summarize_project_docs(
         &self,
         project_name: &str,
@@ -579,8 +578,7 @@ implementation detail. Concepts and decisions only."#;
             }
         }
 
-        // Opus for higher-quality project synthesis. Only runs on `rocky explore`.
-        self.ask_with_overrides(system, &input, Some("claude-opus-4-7"), 2048)
+        self.ask_with_overrides(system, &input, None, 2048)
     }
 
     /// Pre-generate a bank of 3-5 questions per topic using rich context
