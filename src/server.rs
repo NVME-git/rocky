@@ -821,6 +821,11 @@ fn atrophy_score(db: &crate::db::Db, nodes: &[&crate::node::Node]) -> f64 {
     let mut total_weight = 0.0_f64;
     let mut total_contrib = 0.0_f64;
     for n in nodes {
+        // 48-hour grace period for newly extracted, unreviewed topics so shipping
+        // code never immediately punishes Rocky IQ.
+        if db.is_in_grace_period(n) {
+            continue;
+        }
         let days = (today - n.created_at).num_days() as f64;
         let weight = (1.0_f64 - (days / 60.0_f64)).max(0.0);
         if weight == 0.0 { continue; }

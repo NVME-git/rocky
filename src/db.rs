@@ -206,7 +206,9 @@ impl Db {
     fn connect(&self) -> Result<Connection> {
         let conn = Connection::open(&self.path)
             .with_context(|| format!("opening {:?}", self.path))?;
-        conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+        conn.execute_batch(
+            "PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;",
+        )?;
         Ok(conn)
     }
 
@@ -821,6 +823,7 @@ impl Db {
 
     pub fn export_pkg_json(&self, path: &std::path::Path) -> Result<()> {
         let nodes = self.all_nodes()?;
+        let edges = self.get_all_edges()?;
         let conn = self.connect()?;
 
         let mut state_map = std::collections::HashMap::new();
@@ -828,11 +831,31 @@ impl Db {
         let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
         for row in rows.flatten() { state_map.insert(row.0, row.1); }
 
+        let mut reviews_out = Vec::new();
+        let mut rev_stmt = conn.prepare(
+            "SELECT node_id, reviewed_at, question, answer, feedback, score FROM reviews ORDER BY id ASC"
+        )?;
+        let rev_rows = rev_stmt.query_map([], |r| {
+            Ok(ReviewExport {
+                node_id: r.get(0)?,
+                reviewed_at: r.get(1)?,
+                question: r.get(2)?,
+                answer: r.get(3)?,
+                feedback: r.get(4)?,
+                score: r.get(5)?,
+            })
+        })?;
+        for r in rev_rows.flatten() {
+            reviews_out.push(r);
+        }
+
         let export = PkgExport {
-            version: 1,
+            version: 2,
             exported_at: Local::now().to_rfc3339(),
             session_state: state_map,
             nodes: nodes.iter().map(NodeExport::from_node).collect(),
+            edges: edges.iter().map(EdgeExport::from_edge).collect(),
+            reviews: reviews_out,
         };
 
         if let Some(parent) = path.parent() { std::fs::create_dir_all(parent)?; }
@@ -844,35 +867,77 @@ impl Db {
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("reading {}", path.display()))?;
         let export: PkgExport = serde_json::from_str(&text)?;
-        let conn = self.connect()?;
+        let mut conn = self.connect()?;
+        let tx = conn.transaction()?;
 
-        conn.execute_batch("DELETE FROM contexts; DELETE FROM nodes; DELETE FROM session_state;")?;
+        tx.execute_batch(
+            "DELETE FROM reviews; DELETE FROM edges; DELETE FROM contexts; DELETE FROM nodes; DELETE FROM session_state;",
+        )?;
 
         for n in &export.nodes {
-            conn.execute(
-                "INSERT INTO nodes (id, topic, kind, domain, description, difficulty, stability,
-                     last_reviewed, last_encountered, review_count, created_at)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
-                params![n.id, n.topic, n.kind, n.domain, n.description,
+            let source_commits_json = serde_json::to_string(&n.source_commits).unwrap_or_else(|_| "[]".into());
+            let question_bank_json = serde_json::to_string(&n.question_bank).unwrap_or_else(|_| "[]".into());
+            let repos_json = if n.repos.is_empty() && !n.repo.is_empty() {
+                serde_json::to_string(&[&n.repo]).unwrap_or_else(|_| "[]".into())
+            } else {
+                serde_json::to_string(&n.repos).unwrap_or_else(|_| "[]".into())
+            };
+            let encounter_count = if n.encounter_count <= 0 { 1 } else { n.encounter_count };
+
+            tx.execute(
+                "INSERT INTO nodes (
+                     id, topic, kind, domain, description, difficulty, stability,
+                     last_reviewed, last_encountered, review_count, created_at,
+                     canonical_question, canonical_answer, canonical_clue,
+                     repo, encounter_count, source_commits, question_bank, repos, discarded_at
+                 )
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)",
+                params![
+                    n.id, n.topic, n.kind, n.domain, n.description,
                     n.difficulty, n.stability, n.last_reviewed, n.last_encountered,
-                    n.review_count, n.created_at],
+                    n.review_count, n.created_at,
+                    n.canonical_question, n.canonical_answer, n.canonical_clue,
+                    n.repo, encounter_count, source_commits_json, question_bank_json,
+                    repos_json, n.discarded_at
+                ],
             )?;
             for ctx in &n.contexts {
-                conn.execute(
+                tx.execute(
                     "INSERT OR IGNORE INTO contexts (node_id, context, added_at) VALUES (?,?,?)",
                     params![n.id, ctx, n.last_reviewed],
                 )?;
             }
         }
 
+        for e in &export.edges {
+            tx.execute(
+                "INSERT OR IGNORE INTO edges
+                 (id, source_id, target_id, kind, description, strength, created_at, last_fired, last_fired_session)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+                params![
+                    e.id, e.source_id, e.target_id, e.kind, e.description,
+                    e.strength, e.created_at, e.last_fired, e.last_fired_session
+                ],
+            )?;
+        }
+
+        for r in &export.reviews {
+            tx.execute(
+                "INSERT INTO reviews (node_id, reviewed_at, question, answer, feedback, score)
+                 VALUES (?1,?2,?3,?4,?5,?6)",
+                params![r.node_id, r.reviewed_at, r.question, r.answer, r.feedback, r.score],
+            )?;
+        }
+
         for (key, value) in &export.session_state {
-            conn.execute(
+            tx.execute(
                 "INSERT INTO session_state (key, value, updated_at) VALUES (?1,?2,?3)
                  ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
                 params![key, value, Local::now().naive_local().to_string()],
             )?;
         }
 
+        tx.commit()?;
         Ok(export.nodes.len())
     }
 
@@ -1053,6 +1118,23 @@ impl Db {
         (r, m, recall)
     }
 
+    /// Returns true if the node is within the 48-hour grace period (created within
+    /// the last 2 calendar days) AND has not yet been reviewed by the user.
+    /// Grace-period nodes remain eligible for review in `due`, but do not drag down
+    /// Rocky IQ until either 48 hours pass or the user completes a review.
+    pub fn is_in_grace_period(&self, node: &Node) -> bool {
+        if node.kind.is_domain() {
+            return false;
+        }
+        let days = (Local::now().date_naive() - node.created_at).num_days();
+        if days > 2 {
+            return false;
+        }
+        self.recent_review_scores(&node.id, 1)
+            .map(|scores| scores.is_empty())
+            .unwrap_or(false)
+    }
+
     // ── project context ──────────────────────────────────────────────────────
 
     /// Read the project context summary for a given project path.
@@ -1151,29 +1233,61 @@ impl Db {
         Ok(diffs)
     }
 
+    #[allow(dead_code)]
     pub fn drain_pending_diffs(&self, project_path: &str) -> Result<Vec<PendingDiff>> {
+        self.drain_pending_diffs_up_to(project_path, None)
+    }
+
+    pub fn drain_pending_diffs_up_to(
+        &self,
+        project_path: &str,
+        up_to_id: Option<i64>,
+    ) -> Result<Vec<PendingDiff>> {
         let conn = self.connect()?;
-        let mut stmt = conn.prepare(
-            "SELECT id, commit_sha, commit_msg, diff, queued_at
-             FROM pending_diffs WHERE project_path = ? ORDER BY id ASC",
-        )?;
-        let diffs: Vec<PendingDiff> = stmt
-            .query_map(params![project_path], |r| {
-                Ok(PendingDiff {
-                    id: r.get(0)?,
-                    commit_sha: r.get(1)?,
-                    commit_msg: r.get(2)?,
-                    diff: r.get(3)?,
-                    queued_at: r.get(4)?,
-                })
-            })?
-            .filter_map(|r| r.ok())
-            .collect();
-        // Drain after collecting
-        conn.execute(
-            "DELETE FROM pending_diffs WHERE project_path = ?",
-            params![project_path],
-        )?;
+        let diffs: Vec<PendingDiff> = if let Some(max_id) = up_to_id {
+            let mut stmt = conn.prepare(
+                "SELECT id, commit_sha, commit_msg, diff, queued_at
+                 FROM pending_diffs WHERE project_path = ?1 AND id <= ?2 ORDER BY id ASC",
+            )?;
+            let rows = stmt
+                .query_map(params![project_path, max_id], |r| {
+                    Ok(PendingDiff {
+                        id: r.get(0)?,
+                        commit_sha: r.get(1)?,
+                        commit_msg: r.get(2)?,
+                        diff: r.get(3)?,
+                        queued_at: r.get(4)?,
+                    })
+                })?
+                .filter_map(|r| r.ok())
+                .collect();
+            rows
+        } else {
+            let mut stmt = conn.prepare(
+                "SELECT id, commit_sha, commit_msg, diff, queued_at
+                 FROM pending_diffs WHERE project_path = ?1 ORDER BY id ASC",
+            )?;
+            let rows = stmt
+                .query_map(params![project_path], |r| {
+                    Ok(PendingDiff {
+                        id: r.get(0)?,
+                        commit_sha: r.get(1)?,
+                        commit_msg: r.get(2)?,
+                        diff: r.get(3)?,
+                        queued_at: r.get(4)?,
+                    })
+                })?
+                .filter_map(|r| r.ok())
+                .collect();
+            rows
+        };
+
+        if let Some(max_seen_id) = up_to_id.or_else(|| diffs.iter().map(|d| d.id).max()) {
+            conn.execute(
+                "DELETE FROM pending_diffs WHERE project_path = ?1 AND id <= ?2",
+                params![project_path, max_seen_id],
+            )?;
+        }
         Ok(diffs)
     }
 
@@ -1443,6 +1557,10 @@ pub struct PkgExport {
     pub exported_at: String,
     pub session_state: std::collections::HashMap<String, String>,
     pub nodes: Vec<NodeExport>,
+    #[serde(default)]
+    pub edges: Vec<EdgeExport>,
+    #[serde(default)]
+    pub reviews: Vec<ReviewExport>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1459,6 +1577,24 @@ pub struct NodeExport {
     pub review_count: i64,
     pub contexts: Vec<String>,
     pub created_at: String,
+    #[serde(default)]
+    pub canonical_question: String,
+    #[serde(default)]
+    pub canonical_answer: String,
+    #[serde(default)]
+    pub canonical_clue: String,
+    #[serde(default)]
+    pub repo: String,
+    #[serde(default)]
+    pub encounter_count: i64,
+    #[serde(default)]
+    pub source_commits: Vec<String>,
+    #[serde(default)]
+    pub question_bank: Vec<QuestionBankItem>,
+    #[serde(default)]
+    pub repos: Vec<String>,
+    #[serde(default)]
+    pub discarded_at: Option<String>,
 }
 
 impl NodeExport {
@@ -1476,8 +1612,58 @@ impl NodeExport {
             review_count: n.review_count,
             contexts: n.contexts.clone(),
             created_at: n.created_at.to_string(),
+            canonical_question: n.canonical_question.clone(),
+            canonical_answer: n.canonical_answer.clone(),
+            canonical_clue: n.canonical_clue.clone(),
+            repo: n.repo.clone(),
+            encounter_count: n.encounter_count,
+            source_commits: n.source_commits.clone(),
+            question_bank: n.question_bank.clone(),
+            repos: n.repos.clone(),
+            discarded_at: n.discarded_at.clone(),
         }
     }
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct EdgeExport {
+    pub id: String,
+    pub source_id: String,
+    pub target_id: String,
+    pub kind: String,
+    pub description: String,
+    pub strength: f64,
+    pub created_at: String,
+    #[serde(default)]
+    pub last_fired: Option<String>,
+    #[serde(default)]
+    pub last_fired_session: Option<i64>,
+}
+
+impl EdgeExport {
+    fn from_edge(e: &Edge) -> Self {
+        Self {
+            id: e.id.clone(),
+            source_id: e.source_id.clone(),
+            target_id: e.target_id.clone(),
+            kind: e.kind.as_str().to_string(),
+            description: e.description.clone(),
+            strength: e.strength,
+            created_at: e.created_at.clone(),
+            last_fired: e.last_fired.clone(),
+            last_fired_session: e.last_fired_session,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct ReviewExport {
+    pub node_id: String,
+    pub reviewed_at: String,
+    pub question: String,
+    pub answer: String,
+    pub feedback: String,
+    pub score: f64,
 }
 
 #[cfg(test)]
@@ -1699,5 +1885,100 @@ mod tests {
         insert_review_on_day(&db, &id, -3);
         insert_review_on_day(&db, &id, -4);
         assert_eq!(db.current_review_streak().unwrap(), 2);
+    }
+
+    #[test]
+    fn grace_period_applies_to_unreviewed_new_nodes() {
+        use chrono::Duration;
+        let (db, _dir) = open_temp_db();
+        db.add_or_update("fresh-topic", 0.8, &Kind::Concept, "Auth", "d", "c", None, "repo1", None).unwrap();
+        let n = db.get_node("fresh-topic").unwrap().unwrap();
+        assert!(db.is_in_grace_period(&n), "unreviewed node created today should be in grace period");
+
+        // Once reviewed, grace period ends immediately
+        db.record_quiz_review_full(&n.id, 0.9, "q", "a", "f").unwrap();
+        let n_after = db.get_node("fresh-topic").unwrap().unwrap();
+        assert!(!db.is_in_grace_period(&n_after), "reviewed node is no longer in grace period");
+
+        // Unreviewed node created 3 days ago (> 48h) is not in grace period
+        let old_date = Local::now().date_naive() - Duration::days(3);
+        db.add_or_update("old-unreviewed", 0.8, &Kind::Concept, "Auth", "d", "c", Some(old_date), "repo1", Some(old_date)).unwrap();
+        let n_old = db.get_node("old-unreviewed").unwrap().unwrap();
+        assert!(!db.is_in_grace_period(&n_old), "node older than 48h is no longer in grace period");
+    }
+
+    #[test]
+    fn pkg_json_export_import_preserves_full_graph() {
+        let (db, dir) = open_temp_db();
+        db.add_or_update("JWT authentication", 0.8, &Kind::Pattern, "Auth",
+            "Token auth", "test task", None, "my-repo", None).unwrap();
+        db.add_or_update("SQL indexes", 0.7, &Kind::Concept, "Database",
+            "Index desc", "other task", None, "my-repo", None).unwrap();
+
+        db.set_canonical_qa("JWT authentication", "Why rotate?", "To bound compromise.", "Think TTL").unwrap();
+        db.append_question("JWT authentication", QuestionBankItem {
+            question: "What breaks when clock skew occurs?".into(),
+            answer: "exp/nbf validation fails.".into(),
+            clue: "Check NTP".into(),
+            asked_count: 2,
+        }).unwrap();
+        db.record_topic_encounter("JWT authentication", "abc1234", "second-repo").unwrap();
+        db.insert_edge(&Edge {
+            id: "jwt-authentication-sql-indexes-implies".into(),
+            source_id: "jwt-authentication".into(),
+            target_id: "sql-indexes".into(),
+            kind: EdgeKind::Implies,
+            description: "Token revocation lookups require indexed columns.".into(),
+            strength: 0.8,
+            created_at: "2026-05-01".into(),
+            last_fired: None,
+            last_fired_session: None,
+        }).unwrap();
+        db.record_quiz_review_full("jwt-authentication", 0.95, "Q1", "A1", "Great").unwrap();
+
+        let json_path = dir.path().join("pkg_full.json");
+        db.export_pkg_json(&json_path).unwrap();
+
+        let (db2, _dir2) = open_temp_db();
+        let count = db2.import_pkg_json(&json_path).unwrap();
+        assert_eq!(count, 2);
+
+        let restored = db2.get_node("JWT authentication").unwrap().unwrap();
+        assert_eq!(restored.canonical_question, "Why rotate?");
+        assert_eq!(restored.question_bank.len(), 1);
+        assert_eq!(restored.question_bank[0].asked_count, 2);
+        assert!(restored.repos.contains(&"my-repo".to_string()));
+        assert!(restored.repos.contains(&"second-repo".to_string()));
+        assert_eq!(restored.source_commits, vec!["abc1234".to_string()]);
+
+        let edges = db2.get_all_edges().unwrap();
+        assert_eq!(edges.len(), 1);
+        assert_eq!(edges[0].description, "Token revocation lookups require indexed columns.");
+
+        let reviews = db2.get_reviews("jwt-authentication").unwrap();
+        assert_eq!(reviews.len(), 1);
+        assert_eq!(reviews[0].answer, "A1");
+    }
+
+    #[test]
+    fn drain_pending_diffs_respects_max_id() {
+        let (db, _dir) = open_temp_db();
+        let proj = "/tmp/fake-proj";
+        db.queue_pending_diff(proj, "sha1", "msg1", "diff1").unwrap();
+        db.queue_pending_diff(proj, "sha2", "msg2", "diff2").unwrap();
+
+        let peeked = db.peek_pending_diffs(proj).unwrap();
+        assert_eq!(peeked.len(), 2);
+        let max_id = peeked.iter().map(|d| d.id).max().unwrap();
+
+        // Simulate a third commit arriving while checkpoint is mid-flight
+        db.queue_pending_diff(proj, "sha3", "msg3", "diff3").unwrap();
+
+        let drained = db.drain_pending_diffs_up_to(proj, Some(max_id)).unwrap();
+        assert_eq!(drained.len(), 2);
+
+        let remaining = db.peek_pending_diffs(proj).unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].commit_sha, "sha3");
     }
 }
