@@ -51,8 +51,64 @@ fn connect() -> Result<Connection> {
         std::fs::create_dir_all(parent)?;
     }
     let conn = Connection::open(&path).context("open prompts.db")?;
+    conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;")?;
     conn.execute_batch(SCHEMA)?;
     Ok(conn)
+}
+
+/// Returns true if a prompt is a slash command invocation or a short conversational
+/// steering turn (e.g. "yes", "lgtm", "proceed", "/rocky-review") that should not
+/// be scored or penalized as a standalone specification prompt.
+pub fn is_conversational_or_command_noise(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let lower = trimmed.to_lowercase();
+    let words: Vec<&str> = lower.split_whitespace().collect();
+
+    // Slash commands: any single-word `/cmd`, or any `/rocky-*` / session management command
+    if lower.starts_with('/') {
+        if words.len() == 1 {
+            return true;
+        }
+        let first = words[0];
+        if first.starts_with("/rocky")
+            || matches!(
+                first,
+                "/compact" | "/clear" | "/exit" | "/quit" | "/help" | "/status" | "/model" | "/resume"
+            )
+        {
+            return true;
+        }
+    }
+
+    // Normalize punctuation for short conversational replies
+    let cleaned = lower
+        .trim_matches(|c: char| !c.is_alphanumeric() && !c.is_whitespace())
+        .trim();
+    matches!(
+        cleaned,
+        "yes"
+            | "y"
+            | "no"
+            | "n"
+            | "ok"
+            | "okay"
+            | "sure"
+            | "lgtm"
+            | "looks good"
+            | "proceed"
+            | "proceed with plan"
+            | "continue"
+            | "go ahead"
+            | "do it"
+            | "commit"
+            | "push"
+            | "run tests"
+            | "thanks"
+            | "thank you"
+    )
 }
 
 // ── Heuristic scorer ─────────────────────────────────────────────────────────
@@ -69,7 +125,7 @@ pub struct HeuristicScore {
 
 pub fn heuristic_score(text: &str) -> Option<HeuristicScore> {
     let trimmed = text.trim();
-    if trimmed.is_empty() {
+    if is_conversational_or_command_noise(trimmed) {
         return None;
     }
     let lower = trimmed.to_lowercase();
@@ -174,6 +230,9 @@ pub fn heuristic_top_issue(_text: &str, s: &HeuristicScore) -> String {
 // ── Logging + reading ────────────────────────────────────────────────────────
 
 pub fn log_prompt(text: &str, source: &str, project_path: &str) -> Result<i64> {
+    if is_conversational_or_command_noise(text) {
+        return Ok(0);
+    }
     let now = Local::now().naive_local().to_string();
     let h = heuristic_score(text);
     let total = h.as_ref().map(|x| x.total).unwrap_or(0);
@@ -524,4 +583,39 @@ fn import_legacy_log(legacy_db_path: &std::path::Path, project_path: &str) -> Re
         count += 1;
     }
     Ok(count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn skips_slash_commands_and_short_confirmations() {
+        for noisy in [
+            "/rocky-review",
+            "/rocky-checkpoint",
+            "/rocky-quiz",
+            "/plan",
+            "/compact",
+            "yes",
+            "Yes!",
+            "lgtm",
+            "proceed",
+            "proceed with plan",
+            "continue",
+            "ok",
+        ] {
+            assert!(
+                is_conversational_or_command_noise(noisy),
+                "expected '{noisy}' to be treated as conversational/command noise"
+            );
+            assert!(heuristic_score(noisy).is_none());
+        }
+
+        // Real prompts (including /plan with a substantive spec) should still be scored
+        let substantive = "/plan refactor `parse_csv` in `src/parser.rs` to handle empty rows and add a unit test";
+        assert!(!is_conversational_or_command_noise(substantive));
+        let score = heuristic_score(substantive).expect("should score substantive /plan prompt");
+        assert!(score.total >= 50, "expected high score for specific prompt, got {}", score.total);
+    }
 }
