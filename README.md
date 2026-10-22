@@ -33,14 +33,23 @@ This is **AI skill atrophy** — and it compounds silently. You won't notice it 
 
 ## Install
 
+**One-liner (Linux / macOS — prebuilt binary):**
+
 ```bash
-cargo install --git https://github.com/NVME-git/rocky
-rocky install claude-all
+curl -fsSL https://raw.githubusercontent.com/NVME-git/rocky/main/scripts/install.sh | sh
+rocky install all
 ```
 
-That's it. Rocky's primary mode runs as **skills inside Claude Code** (or [OpenCode](https://opencode.ai)) — the agent's context window does the extraction. **No API key needed.** No Ollama. No daemon.
+**Or with Cargo (any platform):**
 
-Don't have Rust? Get it from [rustup.rs](https://rustup.rs) (~2 min) or download a prebuilt binary from [Releases](https://github.com/NVME-git/rocky/releases).
+```bash
+cargo install --git https://github.com/NVME-git/rocky
+rocky install all
+```
+
+That's it. Rocky's primary mode runs as **skills inside your coding agent** (**Antigravity / AGY**, **Claude Code**, or **[OpenCode](https://opencode.ai)**) — the agent's context window does the extraction. **No API key needed.** No Ollama. No daemon.
+
+Don't have Rust? Use the one-liner above, get Rust from [rustup.rs](https://rustup.rs) (~2 min), or download a prebuilt binary from [Releases](https://github.com/NVME-git/rocky/releases).
 
 For the standalone-CLI flow (Ollama or Anthropic API key), see [Installation → Alternative workflows](https://nvme-git.github.io/rocky) in the docs.
 
@@ -51,7 +60,7 @@ For the standalone-CLI flow (Ollama or Anthropic API key), see [Installation →
 Three steps. The first one is *work normally*.
 
 ```text
-1. Open Claude Code in any project. Work on a real task.
+1. Open your coding agent (AGY, Claude Code, or OpenCode) in any project. Work on a real task.
    ──> Each commit silently queues its diff. Each prompt is logged.
        No interruption to your flow.
 
@@ -67,7 +76,7 @@ Three steps. The first one is *work normally*.
        Sessions, Projects, and a cinematic Saga timelapse.
 ```
 
-Inline reviews without leaving the agent: type `/rocky-quiz` in Claude Code.
+Inline reviews without leaving the agent: type `/rocky-quiz` in your coding agent.
 Adopting Rocky on an existing repo: type `/rocky-backfill` once.
 
 For **CI / automation**, prefer the underlying skills directly: call `/rocky-checkpoint` after every push, and `/rocky-promptiq` on a slower cadence (e.g., weekly cron). `/rocky-review` is built for interactive wrap-ups; in CI it makes a single failure look like two.
@@ -78,7 +87,7 @@ For **CI / automation**, prefer the underlying skills directly: call `/rocky-che
 
 | Surface | What it does |
 |---|---|
-| **Claude Code skills** | The four `/rocky-*` skills do the work — extraction, quizzing, backfill, prompt scoring |
+| **Agent skills** | The five `/rocky-*` skills (AGY, Claude Code, OpenCode, or `.agents/skills/`) do the work — extraction, quizzing, backfill, prompt scoring |
 | **`rocky view`** (web UI) | Recommended quiz interface — graph + IQ banner + voice (local `whisper.cpp`) + Saga timelapse |
 | **Obsidian export** | Markdown notes with Dataview dashboards in your vault |
 | **CLI** | All the primitives the skills compose — useful for scripting, backups, ad-hoc analysis |
@@ -151,7 +160,7 @@ rocky/
 │   ├── local_log.rs · session.rs # per-project queue + prompt log
 │   └── config.rs                 # config + paths
 │
-├── skills/                       # Claude Code skills installed by `rocky install claude-all`
+├── skills/                       # Agent skills installed by `rocky install all`
 │   ├── rocky-review/             # umbrella: runs checkpoint + promptiq end-to-end (default)
 │   ├── rocky-checkpoint/         # extract topics from session diffs + transcript
 │   ├── rocky-promptiq/           # PromptIQ scoring of recent prompts
@@ -168,6 +177,7 @@ rocky/
 │   └── decisions/                # ADRs (Nygard format)
 │
 ├── scripts/
+│   ├── install.sh                # one-liner binary installer (Linux / macOS + SHA-256 verify)
 │   └── install-whisper.sh        # one-shot local STT install
 │
 ├── .github/workflows/

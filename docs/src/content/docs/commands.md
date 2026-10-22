@@ -2,13 +2,13 @@
 title: "Commands"
 order: 4
 ---
-The recommended Rocky workflow runs almost entirely through your AI agent. After `rocky install claude-all`, the **agent skills** below are what you use day-to-day.
+The recommended Rocky workflow runs almost entirely through your AI agent. After `rocky install all`, the **agent skills** below are what you use day-to-day.
 
 The CLI surface beneath those skills is also documented here, but most of it falls under **Alternative workflows** at the bottom — useful for scripting, backups, or running Rocky standalone, but not part of the default loop.
 
 ---
 
-## Agent skills (Claude Code / OpenCode)
+## Agent skills (Antigravity / Claude Code / OpenCode)
 
 You invoke these by typing `/skill-name` inside an active agent session — not from the shell.
 
@@ -67,16 +67,17 @@ PromptIQ is the first sibling of Rocky IQ in the IQ family — it measures the *
 
 The minimum CLI surface for a first-time user. Everything else is in **Alternative workflows** below.
 
-### `rocky install claude-all`
+### `rocky install all`
 
-The one-time install. Wires the five skills (`rocky-review`, `rocky-checkpoint`, `rocky-quiz`, `rocky-backfill`, `rocky-promptiq`), the prompt-logging hook, and the queue-mode post-commit hook in one shot.
+The one-time install. Wires the five skills (`rocky-review`, `rocky-checkpoint`, `rocky-quiz`, `rocky-backfill`, `rocky-promptiq`) across all detected coding agents (AGY, Claude Code, OpenCode, plus optional `--workspace` `.agents/skills/`), the prompt-logging hook, and the queue-mode post-commit hook in one shot.
 
 ```bash
-rocky install claude-all
-rocky uninstall claude-all
+rocky install all
+rocky install all --workspace
+rocky uninstall all
 ```
 
-See **Installation** for granular sub-targets (`rocky install skills`, `rocky install claude`, etc.) when you want pieces individually.
+See **Installation** for granular sub-targets (`rocky install skills`, `rocky install hook`, etc.) when you want pieces individually.
 
 ### `rocky stats`
 
@@ -308,25 +309,25 @@ rocky feedback
 
 ### Standalone install variants
 
-Beyond `claude-all`, the install command has narrower targets for non-agent setups:
+Beyond `rocky install all`, the install command has narrower targets:
 
 ```bash
-rocky install                  # plain git post-commit hook (calls rocky diff directly, not queue mode)
+rocky install                  # queue-mode git post-commit hook (default)
 rocky install git              # same as above, explicit
+rocky install hook             # agent prompt-logging hook
+rocky install skills           # install skills across detected coding agents
+rocky install skills --workspace # also install into <repo>/.agents/skills/
 rocky install prompt           # prompt log only, no git hook
-rocky install stop             # legacy: per-turn Stop hook → Ollama auto-extraction (high latency)
 
 rocky uninstall                # remove git hook
-rocky uninstall git | claude | claude-all | skills | prompt | stop
+rocky uninstall git | hook | skills | prompt | all
 ```
-
-`rocky install` (no subcommand) gives you a plain post-commit hook that calls `rocky diff` directly — the pre-`claude-all` flow. Requires a standalone LLM provider.
 
 ---
 
 ### PKG primitives (called by skills, also useful by hand)
 
-The skill-driven extraction in `claude-all` is built on small scriptable commands. The four `/rocky-*` skills compose them; you can call them directly when you want fine control or for ad-hoc tooling.
+The skill-driven extraction in `rocky install all` is built on small scriptable commands. The five `/rocky-*` skills compose them; you can call them directly when you want fine control or for ad-hoc tooling.
 
 #### `rocky add-topic`
 
@@ -365,10 +366,11 @@ rocky delete-topic "JWT authentication"
 
 #### `rocky context`
 
-Emit the cached project context summary (the one `rocky explore` produces) as JSON. The checkpoint skill reads this to ground extraction in the project's vocabulary.
+Read or update the cached project context summary as JSON. The `/rocky-checkpoint` and `/rocky-backfill` skills use `--set` to synthesize and persist the project summary directly from your agent's context window (no standalone API key required).
 
 ```bash
 rocky context
+rocky context --set "<3-5 paragraph architectural summary>" --source README.md --source AGENTS.md
 ```
 
 #### `rocky checkpoint`
@@ -377,7 +379,7 @@ Three subcommands the `/rocky-checkpoint` and `/rocky-backfill` skills use:
 
 ```bash
 rocky checkpoint diff                                # JSON dump of queued post-commit diffs (read-only)
-rocky checkpoint mark                                # drain the queue (call after extraction succeeds)
+rocky checkpoint mark --up-to-id <max_id>            # drain the queue up to max_id (call after extraction succeeds)
 rocky checkpoint history --limit 50                  # JSON dump of recent commits (newest first)
 rocky checkpoint history --limit 200 --all-authors   # include collaborators' commits
 ```

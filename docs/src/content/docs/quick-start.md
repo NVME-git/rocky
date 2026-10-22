@@ -2,15 +2,15 @@
 title: "Quick Start"
 order: 3
 ---
-This walks you through your first session with Rocky in about 5 minutes — using the recommended Claude Code (or OpenCode) flow.
+This walks you through your first session with Rocky in about 5 minutes — using the recommended coding agent flow (Antigravity / AGY, Claude Code, or OpenCode).
 
-> Haven't installed yet? Start at **Installation** — `rocky install claude-all` wires up everything you need before this page makes sense.
+> Haven't installed yet? Start at **Installation** — `rocky install all` wires up everything you need before this page makes sense.
 
 ---
 
 ## Step 1: Work normally with your AI agent
 
-Open Claude Code in a project, work on a real task. Don't change anything about your normal flow.
+Open your coding agent (AGY, Claude Code, or OpenCode) in a project, work on a real task. Don't change anything about your normal flow.
 
 Behind the scenes:
 
