@@ -635,6 +635,7 @@ fn build_data_json(db: &Db, cfg: &Config) -> Result<Value> {
         .map(|n| {
             let (r, m, recall) = db.node_recall(n);
             let cls = fsrs::classify(recall);
+            let in_grace = db.is_in_grace_period(n);
             let reviews: Vec<Value> = db
                 .get_reviews(&n.id)
                 .unwrap_or_default()
@@ -653,6 +654,7 @@ fn build_data_json(db: &Db, cfg: &Config) -> Result<Value> {
                 "stability": n.stability, "difficulty": n.difficulty,
                 "retrievability": r, "mastery": m, "recall_now": recall,
                 "classification": cls,
+                "in_grace_period": in_grace,
                 "last_reviewed": n.last_reviewed.to_string(),
                 "last_encountered": n.last_encountered.to_string(),
                 "encounter_count": n.encounter_count,
@@ -747,7 +749,7 @@ fn build_data_json(db: &Db, cfg: &Config) -> Result<Value> {
     let atrophy = atrophy_score(db, &topic_nodes);
     let domain_health = domain_health_breakdown(db, &topic_nodes);
     let due_for_review = due_for_review_list(db, &topic_nodes, 8);
-    let recently_added = recently_added_list(&topic_nodes, 8);
+    let recently_added = recently_added_list(db, &topic_nodes, 8);
 
     // Rocky Days + Rocky Streak — engagement counters that sit alongside
     // Rocky IQ and PromptIQ on the dashboard. Cheap reads; computed every
@@ -881,6 +883,7 @@ fn due_for_review_list(db: &crate::db::Db, nodes: &[&crate::node::Node], limit: 
         "repo": if n.repo.is_empty() { "Other" } else { &n.repo },
         "recall_now": recall,
         "classification": fsrs::classify(recall),
+        "in_grace_period": db.is_in_grace_period(n),
         "review_count": n.review_count,
         "encounter_count": n.encounter_count,
         "last_reviewed": n.last_reviewed.to_string(),
@@ -888,17 +891,23 @@ fn due_for_review_list(db: &crate::db::Db, nodes: &[&crate::node::Node], limit: 
     })).collect()
 }
 
-fn recently_added_list(nodes: &[&crate::node::Node], limit: usize) -> Vec<Value> {
+fn recently_added_list(db: &crate::db::Db, nodes: &[&crate::node::Node], limit: usize) -> Vec<Value> {
     let mut by_date: Vec<&&crate::node::Node> = nodes.iter().collect();
     by_date.sort_by(|a, b| b.created_at.cmp(&a.created_at));
-    by_date.into_iter().take(limit).map(|n| json!({
-        "id": n.id, "topic": n.topic, "domain": n.domain,
-        "repo": if n.repo.is_empty() { "Other" } else { &n.repo },
-        "review_count": n.review_count,
-        "encounter_count": n.encounter_count,
-        "created_at": n.created_at.to_string(),
-        "kind": n.kind.as_str(),
-    })).collect()
+    by_date.into_iter().take(limit).map(|n| {
+        let (_, _, recall) = db.node_recall(n);
+        json!({
+            "id": n.id, "topic": n.topic, "domain": n.domain,
+            "repo": if n.repo.is_empty() { "Other" } else { &n.repo },
+            "recall_now": recall,
+            "classification": fsrs::classify(recall),
+            "in_grace_period": db.is_in_grace_period(n),
+            "review_count": n.review_count,
+            "encounter_count": n.encounter_count,
+            "created_at": n.created_at.to_string(),
+            "kind": n.kind.as_str(),
+        })
+    }).collect()
 }
 
 // ── space-map layout (deterministic) ─────────────────────────────────────────
@@ -1470,4 +1479,56 @@ async fn append_feedback(Json(req): Json<AppendFeedbackReq>) -> Result<Json<Valu
     }
     append_feedback_entry(text).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(Json(json!({ "ok": true })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::node::Kind;
+
+    #[test]
+    fn build_data_json_exposes_grace_period() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db_path = tmp.path().join("pkg.db");
+        let pkg_dir = tmp.path().join("pkg");
+        let db = Db::open(&db_path, &pkg_dir).unwrap();
+
+        db.add_or_update(
+            "Zero-Copy Parsing",
+            0.5,
+            &Kind::Concept,
+            "Performance",
+            "Borrowing slices from input buffer",
+            "parser.rs",
+            None,
+            "rocky",
+            None,
+        )
+        .unwrap();
+
+        let mut cfg = Config::load().unwrap_or_else(|_| panic!("config load"));
+        cfg.rocky_dir = tmp.path().to_path_buf();
+        cfg.pkg_dir = pkg_dir;
+
+        let data = build_data_json(&db, &cfg).unwrap();
+        let nodes = data["nodes"].as_array().unwrap();
+        let topic_node = nodes
+            .iter()
+            .find(|n| n["id"] == "zero-copy-parsing")
+            .expect("topic node present");
+        assert_eq!(topic_node["in_grace_period"], Value::Bool(true));
+        // Rocky IQ should remain 100 because the only node is in its 48h grace period
+        assert_eq!(data["rockyIq"], json!(100));
+
+        // After recording a review, in_grace_period becomes false
+        db.record_quiz_review("zero-copy-parsing", 0.85, "What is zero-copy parsing?")
+            .unwrap();
+        let data_after = build_data_json(&db, &cfg).unwrap();
+        let nodes_after = data_after["nodes"].as_array().unwrap();
+        let topic_after = nodes_after
+            .iter()
+            .find(|n| n["id"] == "zero-copy-parsing")
+            .unwrap();
+        assert_eq!(topic_after["in_grace_period"], Value::Bool(false));
+    }
 }

@@ -207,9 +207,12 @@ a.nav-btn:hover{color:#e2e8f0}
 
 /* ── queue tab ── */
 #tab-queue{overflow-y:auto;padding:24px}
-.queue-toolbar{display:flex;align-items:center;gap:12px;margin-bottom:14px}
-.queue-toolbar select{background:#1a1d27;border:1px solid #2d3148;border-radius:6px;color:#c4cde0;padding:6px 10px;font-size:12px;font-family:inherit;outline:none;cursor:pointer}
-.queue-toolbar select:focus{border-color:#7c9ef3}
+.queue-toolbar{display:flex;align-items:center;gap:10px;margin-bottom:14px;flex-wrap:wrap}
+.queue-toolbar select,.queue-toolbar input[type="search"]{background:#1a1d27;border:1px solid #2d3148;border-radius:6px;color:#c4cde0;padding:6px 10px;font-size:12px;font-family:inherit;outline:none}
+.queue-toolbar select{cursor:pointer}
+.queue-toolbar input[type="search"]{width:210px}
+.queue-toolbar input[type="search"]::placeholder{color:#555e7a}
+.queue-toolbar select:focus,.queue-toolbar input[type="search"]:focus{border-color:#7c9ef3}
 .queue-toolbar .qt-count{font-size:12px;color:#8892a4;margin-left:auto}
 .queue-toolbar button{padding:7px 14px;border-radius:6px;border:1px solid #3d4468;background:#2a3260;color:#7c9ef3;font-weight:600;font-size:12px;cursor:pointer}
 .queue-toolbar button:hover{background:#344080}
@@ -253,6 +256,10 @@ a.nav-btn:hover{color:#e2e8f0}
 .queue-card .qc-repo{color:#7c9ef3}
 .queue-card .qc-enc{color:#F59E0B;font-weight:600}
 .queue-card .qc-reviews{color:#8892a4;font-variant-numeric:tabular-nums}
+.queue-card .qc-grace{display:inline-flex;align-items:center;gap:3px;padding:1px 6px;border-radius:8px;background:rgba(56,189,248,.14);border:1px solid rgba(56,189,248,.35);color:#38bdf8;font-size:9px;font-weight:600;letter-spacing:.2px}
+.panel-grace-pill{display:inline-flex;align-items:center;gap:4px;margin-top:5px;padding:3px 8px;border-radius:8px;background:rgba(56,189,248,.12);border:1px solid rgba(56,189,248,.35);color:#38bdf8;font-size:10px;font-weight:500}
+.cdn-offline-banner{background:rgba(239,159,39,.12);border:1px solid rgba(239,159,39,.4);color:#f59e0b;border-radius:8px;padding:10px 14px;margin-bottom:14px;font-size:12px;display:none}
+.cdn-offline-banner.visible{display:block}
 
 /* ── feedback tab ── */
 #tab-feedback{overflow-y:auto;padding:32px;justify-content:center}
@@ -405,9 +412,9 @@ a.nav-btn:hover{color:#e2e8f0}
 .warp-sep{width:1px;height:18px;background:#2d3148;flex-shrink:0}
 
 /* planning toggle (lives inside the HUD) */
-#map-project-filter{background:#1a1d27;border:1px solid #2d3148;color:#c4cde0;border-radius:12px;padding:4px 8px;font-size:11px;font-family:inherit;cursor:pointer;outline:none;max-width:140px}
-#map-project-filter:focus{border-color:#7c9ef3}
-#map-project-filter.active{border-color:#7c9ef3;color:#7c9ef3;background:#1e2340}
+#map-project-filter,#map-status-filter{background:#1a1d27;border:1px solid #2d3148;color:#c4cde0;border-radius:12px;padding:4px 8px;font-size:11px;font-family:inherit;cursor:pointer;outline:none;max-width:140px}
+#map-project-filter:focus,#map-status-filter:focus{border-color:#7c9ef3}
+#map-project-filter.active,#map-status-filter.active{border-color:#7c9ef3;color:#7c9ef3;background:#1e2340}
 /* chart-mode toggle (rebrand of planning) — leftmost in the HUD */
 #chart-toggle{display:inline-flex;align-items:center;gap:5px;font-size:11px;color:#8892a4;cursor:pointer;padding:4px 10px;border-radius:14px;border:1px solid transparent;white-space:nowrap}
 #chart-toggle:hover{background:#1e2340;color:#e2e8f0}
@@ -894,6 +901,7 @@ a.nav-btn:hover{color:#e2e8f0}
 <!-- REVIEW QUEUE TAB -->
 <div id="tab-queue" class="tab-content">
   <div class="queue-toolbar">
+    <input id="queue-search" type="search" placeholder="Search topics or descriptions… (/)" oninput="renderQueue()" autocomplete="off">
     <label style="font-size:11px;color:#555e7a">Sort by</label>
     <select id="queue-sort" onchange="renderQueue()">
       <option value="recent" selected>Most recently added</option>
@@ -906,6 +914,11 @@ a.nav-btn:hover{color:#e2e8f0}
       <option value="all">All topics</option>
       <option value="due">Due (recall &lt; 70%)</option>
       <option value="critical">Critical (recall &lt; 40%)</option>
+      <option value="grace">In grace period (⏳ 48h)</option>
+    </select>
+    <label style="font-size:11px;color:#555e7a">Domain</label>
+    <select id="queue-domain" onchange="renderQueue()">
+      <option value="">All domains</option>
     </select>
     <label style="font-size:11px;color:#555e7a">Project</label>
     <select id="queue-project" onchange="renderQueue()">
@@ -927,7 +940,7 @@ a.nav-btn:hover{color:#e2e8f0}
   <!-- top-left: search -->
   <div id="map-top">
     <div id="map-search-wrap">
-      <input id="map-search" type="text" placeholder="Search topics — dims others, highlights matches…" oninput="onMapSearch()" autocomplete="off">
+      <input id="map-search" type="text" placeholder="Search topics, domains, descriptions… (/)" oninput="onMapSearch()" autocomplete="off">
       <div id="map-results"></div>
     </div>
   </div>
@@ -948,6 +961,13 @@ a.nav-btn:hover{color:#e2e8f0}
     <div id="warp-stars"></div>
     <span class="warp-sep"></span>
     <button class="warp-btn warp-back-btn" onclick="warpBack()" title="Previous location" id="warp-back-btn">← back</button>
+    <select id="map-status-filter" onchange="setMapStatusFilter(this.value)" title="Spotlight topics by recall or 48h grace status">
+      <option value="">All states</option>
+      <option value="due">Due (&lt; 70%)</option>
+      <option value="gap">Critical (&lt; 40%)</option>
+      <option value="grace">⏳ Grace (48h)</option>
+      <option value="known">Known (≥ 70%)</option>
+    </select>
     <select id="map-project-filter" onchange="setMapProjectFilter(this.value)" title="Dim topics outside the selected project">
       <option value="">All projects</option>
     </select>
@@ -1239,9 +1259,11 @@ function renderProjects() {
       </div>`;
     grid.appendChild(card);
   }
-  renderChord();
-  renderDomainMix();
-  renderTimeline();
+  if (typeof d3 !== 'undefined') {
+    renderChord();
+    renderDomainMix();
+    renderTimeline();
+  }
 }
 
 function drillIntoProject(repo) {
@@ -1592,6 +1614,7 @@ let mapSearchQuery = '';
 let mapSearchMatches = new Set();
 let mapChartMode = false;             // chart-your-learning-path multi-select
 let mapProjectFilter = '';            // '' = all projects; otherwise a repo name to spotlight
+let mapStatusFilter = '';             // '' = all; 'due' | 'gap' | 'grace' | 'known'
 let mapHintTimer = null;
 let mapResizeQueued = false;
 
@@ -1686,6 +1709,13 @@ function _edgeColor(kind) {
 // ── boot ───────────────────────────────────────────────────────────────────
 function initSpaceMap() {
   if (!DATA) return;
+  if (typeof PIXI === 'undefined') {
+    const host = document.getElementById('map-canvas-host');
+    if (host) {
+      host.innerHTML = '<div style="padding:48px;text-align:center;color:#f59e0b;font-size:13px">Explorer requires PixiJS (CDN unreachable while offline). Dashboard and Review Queue remain available offline.</div>';
+    }
+    return;
+  }
   if (mapInitialised) {
     onMapResize();
     if (pendingProjectFilter !== null) {
@@ -2195,6 +2225,19 @@ function drawMapHalos() {
     }
   }
 
+  // 48h Grace-period indicator ring (sky-blue) so uncalibrated new topics
+  // are visually distinct from decaying/fading topics.
+  if (!mapStarfieldMode) {
+    for (const [id, sprite] of mapLiveNodes) {
+      const n = mapNodesById.get(id);
+      if (!n || !n.in_grace_period) continue;
+      const alpha = (sprite.gfx.alpha ?? 1) * 0.75;
+      if (alpha <= 0.1) continue;
+      mapHaloGfx.lineStyle(1.5, 0x38bdf8, alpha);
+      mapHaloGfx.drawCircle(sprite.gfx.x, sprite.gfx.y, (sprite.radius || 12) + 3);
+    }
+  }
+
   if (mapHoverId) {
     const s = mapLiveNodes.get(mapHoverId);
     if (s) {
@@ -2255,6 +2298,16 @@ function applyDimAndHighlight() {
     if (mapProjectFilter && n && n.kind !== 'domain' && n.kind !== 'user'
         && (n.repo || '') !== mapProjectFilter) {
       alpha = Math.min(alpha, 0.18);
+    }
+    // Status / grace filter — spotlight topics matching the chosen recall/grace bucket.
+    if (mapStatusFilter && n && n.kind !== 'domain' && n.kind !== 'user') {
+      const r = n.recall_now || 0;
+      const matchesStatus =
+        (mapStatusFilter === 'due' && r < 0.7) ||
+        (mapStatusFilter === 'gap' && r < 0.4) ||
+        (mapStatusFilter === 'grace' && !!n.in_grace_period) ||
+        (mapStatusFilter === 'known' && r >= 0.7);
+      if (!matchesStatus) alpha = Math.min(alpha, 0.16);
     }
     sprite.gfx.alpha = alpha;
     // Star + user labels follow the dim alpha directly. Topic labels are
@@ -2434,6 +2487,11 @@ function buildWarpHud() {
     sel.value = mapProjectFilter || '';
     sel.classList.toggle('active', !!mapProjectFilter);
   }
+  const statusSel = document.getElementById('map-status-filter');
+  if (statusSel) {
+    statusSel.value = mapStatusFilter || '';
+    statusSel.classList.toggle('active', !!mapStatusFilter);
+  }
 }
 
 // Project filter — when set, topics whose `repo` doesn't match dim out via
@@ -2444,6 +2502,16 @@ function setMapProjectFilter(value) {
   if (sel) {
     sel.value = mapProjectFilter;
     sel.classList.toggle('active', !!mapProjectFilter);
+  }
+  applyDimAndHighlight();
+}
+
+function setMapStatusFilter(value) {
+  mapStatusFilter = value || '';
+  const sel = document.getElementById('map-status-filter');
+  if (sel) {
+    sel.value = mapStatusFilter;
+    sel.classList.toggle('active', !!mapStatusFilter);
   }
   applyDimAndHighlight();
 }
@@ -2580,19 +2648,35 @@ function onMapSearch() {
     results.innerHTML = ''; results.classList.remove('open');
     applyDimAndHighlight(); return;
   }
-  const matches = (DATA?.nodes || [])
+  const allCandidates = (DATA?.nodes || [])
     .filter(n => n.kind !== 'domain' && n.kind !== 'user')
-    .filter(n => (n.topic || '').toLowerCase().includes(q))
-    .slice(0, 12);
-  for (const m of matches) mapSearchMatches.add(m.id);
+    .filter(n => {
+      const topic = (n.topic || '').toLowerCase();
+      const desc  = (n.description || '').toLowerCase();
+      const dom   = (n.domain || '').toLowerCase();
+      const repo  = (n.repo || '').toLowerCase();
+      return topic.includes(q) || desc.includes(q) || dom.includes(q) || repo.includes(q);
+    });
+  // Rank topic matches ahead of description/domain/repo matches
+  allCandidates.sort((a, b) => {
+    const at = (a.topic || '').toLowerCase().includes(q) ? 0 : 1;
+    const bt = (b.topic || '').toLowerCase().includes(q) ? 0 : 1;
+    if (at !== bt) return at - bt;
+    return (a.topic || '').localeCompare(b.topic || '');
+  });
+  for (const m of allCandidates) mapSearchMatches.add(m.id);
+  const matches = allCandidates.slice(0, 12);
   if (matches.length === 0) {
     results.innerHTML = '<div class="no-match">no matches</div>';
     results.classList.add('open');
   } else {
-    results.innerHTML = matches.map(n => `<div class="search-hit" data-id="${escapeHtml(n.id)}">
-      <span class="hit-title">${escapeHtml(n.topic)}</span>
-      <span class="hit-sub">${escapeHtml(n.repo || '—')} · ${Math.round((n.recall_now||0)*100)}%</span>
-    </div>`).join('');
+    results.innerHTML = matches.map(n => {
+      const grace = n.in_grace_period ? ' · <span style="color:#38bdf8">⏳ new</span>' : '';
+      return `<div class="search-hit" data-id="${escapeHtml(n.id)}">
+        <span class="hit-title">${escapeHtml(n.topic)}</span>
+        <span class="hit-sub">${escapeHtml(n.domain || 'Other')} · ${escapeHtml(n.repo || '—')} · ${Math.round((n.recall_now||0)*100)}%${grace}</span>
+      </div>`;
+    }).join('');
     results.classList.add('open');
     results.querySelectorAll('.search-hit').forEach(el => {
       el.addEventListener('click', () => {
@@ -2837,6 +2921,9 @@ function openDetailPanel(n) {
        <p class="panel-value" style="font-size:11px"><span title="${escapeHtml(lastUpdated)}">${escapeHtml(lastUpdated)}</span>${lastUpdatedRel ? ` <span style="color:#555e7a">· ${escapeHtml(lastUpdatedRel)}</span>` : ''}</p>`
     : '';
   const fbIcons = renderFeedbackWidget();
+  const gracePill = n.in_grace_period
+    ? `<div class="panel-grace-pill" title="Newly extracted topic (&lt; 48h old, 0 reviews). Quizzable now, but excluded from Rocky IQ decay until your first review or 48h elapse.">⏳ 48h grace period · excluded from Rocky IQ decay until first review</div>`
+    : '';
   document.getElementById('detail-content').innerHTML = `
     <p class="panel-h">${n.topic}</p>
     <p class="panel-label">Domain</p><p class="panel-value" style="color:${DOMAIN_COLORS[n.domain]||'#8892a4'}">${n.domain||'—'}</p>
@@ -2845,6 +2932,7 @@ function openDetailPanel(n) {
     <p class="panel-label">Recall (R × M)</p>
     <p class="panel-value" style="color:${rColor}">${rPct}% <span style="font-size:10px;color:#555e7a">· R ${Math.round((n.retrievability||0)*100)}% · M ${Math.round((n.mastery||0)*100)}%</span></p>
     <div class="r-bar"><div class="r-fill" style="width:${rPct}%;background:${rColor}"></div></div>
+    ${gracePill}
     <p class="panel-label">Reviews</p><p class="panel-value">${n.review_count||0}</p>
     ${lastUpdatedLine}
     ${revHTML}
@@ -4140,6 +4228,9 @@ function makeDashCard(n, showDate) {
   const enc = (n.encounter_count && n.encounter_count > 1)
     ? `<span class="qc-enc" title="Seen in ${n.encounter_count} commits/sessions">×${n.encounter_count}</span>`
     : '';
+  const grace = n.in_grace_period
+    ? `<span class="qc-grace" title="48h grace period — newly extracted topic, does not penalize Rocky IQ until reviewed or 48h elapse">⏳ new</span>`
+    : '';
   const dateLine = showDate && n.created_at
     ? `<span class="qc-last" title="Date added to the PKG">${escapeHtml(n.created_at)}</span>` : '';
   const card = document.createElement('div');
@@ -4157,6 +4248,7 @@ function makeDashCard(n, showDate) {
       <span class="qc-domain" title="Knowledge domain">${escapeHtml(n.domain || 'Other')}</span>
       <span class="qc-repo" title="Project where this topic surfaced">${escapeHtml(n.repo || '—')}</span>
       ${enc}
+      ${grace}
       <span class="qc-recall ${cls}" title="Current recall (retrievability × mastery)">${r}%</span>
       <span class="qc-reviews" title="Total review count">↻ ${n.review_count || 0}</span>
       <span class="qc-trend" title="${escapeHtml(trendTitle)}">${trend}</span>
@@ -4263,7 +4355,7 @@ function applyPromptIq(p) {
   }
   if (metaEl) {
     const n = Number(p.sample_size) || 0;
-    const base = n === 0 ? 'no prompts logged yet — install the Claude or OpenCode hook'
+    const base = n === 0 ? 'no prompts logged yet — run "rocky install all" to enable prompt logging'
                : v >= 70 ? `directing well · ${n} prompt${n === 1 ? '' : 's'} sampled`
                : v >= 40 ? `building the habit · ${n} prompt${n === 1 ? '' : 's'} sampled`
                :           `lots of room to grow · ${n} prompt${n === 1 ? '' : 's'} sampled`;
@@ -4292,7 +4384,7 @@ function renderPromptIqModal(p) {
   const recent = p.recent || [];
   if (recent.length === 0) {
     sub.textContent = 'no prompts logged yet';
-    body.innerHTML = '<div class="piq-empty">Install the Claude or OpenCode hook to start logging your prompts.</div>';
+    body.innerHTML = '<div class="piq-empty">Run <code>rocky install all</code> in your project to start logging prompts across Antigravity (AGY), Claude Code, or OpenCode.</div>';
     return;
   }
   const rescored = relTime(p.last_rescored_at);
@@ -4357,6 +4449,16 @@ window.addEventListener('keydown', (e) => {
     if (piq && piq.classList.contains('visible')) closePromptIqModal();
     const pick = document.getElementById('picker-overlay');
     if (pick && pick.classList.contains('visible')) closePickerModal();
+  } else if (e.key === '/' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+    const tag = (document.activeElement && document.activeElement.tagName || '').toLowerCase();
+    if (tag === 'input' || tag === 'textarea' || tag === 'select' || document.activeElement?.isContentEditable) return;
+    if (currentTab === 'map') {
+      const inp = document.getElementById('map-search');
+      if (inp) { e.preventDefault(); inp.focus(); inp.select(); }
+    } else if (currentTab === 'queue') {
+      const inp = document.getElementById('queue-search');
+      if (inp) { e.preventDefault(); inp.focus(); inp.select(); }
+    }
   }
 });
 
@@ -4418,22 +4520,61 @@ function fillProjectSelect(selectEl) {
   if (projects.includes(current)) selectEl.value = current;
 }
 
-function renderQueue() {
-  if (!DATA) return;
-  fillProjectSelect(document.getElementById('queue-project'));
-  const sortBy = document.getElementById('queue-sort').value;
-  const filter = document.getElementById('queue-filter').value;
-  const project = document.getElementById('queue-project').value;
+function domainsInData() {
+  if (!DATA) return [];
+  const set = new Set();
+  for (const n of DATA.nodes) {
+    if (n.kind === 'domain' || n.kind === 'user') continue;
+    set.add(n.domain || 'Other');
+  }
+  return [...set].sort((a, b) => a.localeCompare(b));
+}
+
+function fillDomainSelect(selectEl) {
+  if (!selectEl) return;
+  const current = selectEl.value;
+  const domains = domainsInData();
+  selectEl.innerHTML = '<option value="">All domains</option>' +
+    domains.map(d => `<option value="${escapeHtml(d)}">${escapeHtml(d)}</option>`).join('');
+  if (domains.includes(current)) selectEl.value = current;
+}
+
+function getFilteredQueueNodes() {
+  if (!DATA) return { nodes: [], sortBy: 'recent' };
+  const sortBy  = document.getElementById('queue-sort')?.value || 'recent';
+  const filter  = document.getElementById('queue-filter')?.value || 'all';
+  const domain  = document.getElementById('queue-domain')?.value || '';
+  const project = document.getElementById('queue-project')?.value || '';
+  const search  = (document.getElementById('queue-search')?.value || '').trim().toLowerCase();
 
   let nodes = DATA.nodes.filter(n => n.kind !== 'domain' && n.kind !== 'user');
   if (filter === 'due')      nodes = nodes.filter(n => n.recall_now < 0.7);
   if (filter === 'critical') nodes = nodes.filter(n => n.recall_now < 0.4);
+  if (filter === 'grace')    nodes = nodes.filter(n => !!n.in_grace_period);
+  if (domain)                nodes = nodes.filter(n => (n.domain || 'Other') === domain);
   if (project)               nodes = nodes.filter(n => (n.repo || '') === project);
+  if (search) {
+    nodes = nodes.filter(n =>
+      (n.topic || '').toLowerCase().includes(search) ||
+      (n.description || '').toLowerCase().includes(search) ||
+      (n.domain || '').toLowerCase().includes(search) ||
+      (n.repo || '').toLowerCase().includes(search)
+    );
+  }
 
-  if (sortBy === 'recall')      nodes.sort((a, b) => a.recall_now - b.recall_now);
-  else if (sortBy === 'recent') nodes.sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
-  else if (sortBy === 'reviews')nodes.sort((a, b) => (a.review_count || 0) - (b.review_count || 0));
-  else if (sortBy === 'alpha')  nodes.sort((a, b) => a.topic.localeCompare(b.topic));
+  if (sortBy === 'recall')       nodes.sort((a, b) => a.recall_now - b.recall_now);
+  else if (sortBy === 'recent')  nodes.sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
+  else if (sortBy === 'reviews') nodes.sort((a, b) => (a.review_count || 0) - (b.review_count || 0));
+  else if (sortBy === 'alpha')   nodes.sort((a, b) => a.topic.localeCompare(b.topic));
+
+  return { nodes, sortBy };
+}
+
+function renderQueue() {
+  if (!DATA) return;
+  fillProjectSelect(document.getElementById('queue-project'));
+  fillDomainSelect(document.getElementById('queue-domain'));
+  const { nodes, sortBy } = getFilteredQueueNodes();
 
   document.getElementById('queue-count').textContent = nodes.length + ' topics';
 
@@ -4516,6 +4657,9 @@ function renderQueue() {
     const enc = (n.encounter_count && n.encounter_count > 1)
       ? `<span class="qc-enc" title="Seen in ${n.encounter_count} commits/sessions">×${n.encounter_count}</span>`
       : '';
+    const grace = n.in_grace_period
+      ? `<span class="qc-grace" title="48h grace period — newly extracted topic, does not penalize Rocky IQ until reviewed or 48h elapse">⏳ new</span>`
+      : '';
     // Drop fields whose information is already encoded in the group title
     // for the active sort: dates for "recent" buckets, review counts for
     // "reviews" buckets. Keeps the card scannable.
@@ -4542,6 +4686,7 @@ function renderQueue() {
         <span class="qc-domain" title="Knowledge domain">${escapeHtml(n.domain || 'Other')}</span>
         <span class="qc-repo" title="Project where this topic surfaced">${escapeHtml(n.repo || '—')}</span>
         ${enc}
+        ${grace}
         <span class="qc-recall ${cls}" title="Current recall (retrievability × mastery) — chance you'd answer correctly right now">${r}%</span>
         ${reviewsHtml}
         <span class="qc-trend" title="${escapeHtml(trendTitle)}">${trend}</span>
@@ -4553,14 +4698,7 @@ function renderQueue() {
 
 function quizFromQueue() {
   if (!DATA) return;
-  const sortBy = document.getElementById('queue-sort').value;
-  const filter = document.getElementById('queue-filter').value;
-  const project = document.getElementById('queue-project').value;
-  let nodes = DATA.nodes.filter(n => n.kind !== 'domain' && n.kind !== 'user');
-  if (filter === 'due')      nodes = nodes.filter(n => n.recall_now < 0.7);
-  if (filter === 'critical') nodes = nodes.filter(n => n.recall_now < 0.4);
-  if (project)               nodes = nodes.filter(n => (n.repo || '') === project);
-  if (sortBy === 'recall')   nodes.sort((a, b) => a.recall_now - b.recall_now);
+  const { nodes } = getFilteredQueueNodes();
   const ids = nodes.slice(0, 5).map(n => n.id);
   if (ids.length) startQuizNodes(ids);
 }
