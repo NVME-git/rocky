@@ -34,16 +34,18 @@ vague AND so this topic is shallow," which is a category error).
 
 1. **Run rocky-checkpoint to completion.** Follow its skill file exactly
    — read the queue, dedup against the global graph, extract topics,
-   add questions, add edges, drain the queue. The full skill body lives
-   at `~/.claude/skills/rocky-checkpoint/SKILL.md` (or the OpenCode
-   equivalent); load it into your context if it isn't already, and
-   execute every step. Do *not* short-circuit it.
+   add questions, add edges, drain the queue. Load the `rocky-checkpoint`
+   `SKILL.md` from your active skills directory (`.agents/skills/`,
+   `~/.gemini/config/skills/`, `~/.claude/skills/`, or `~/.config/opencode/skills/`)
+   if it isn't already in context, and execute every step. Do *not*
+   short-circuit it.
 
    Capture the final report line so you can fuse it later:
    `Checkpointed N commits → M commit topics + P conversation topics, K merged (J across projects), Q questions added, E edges.`
 
 2. **If checkpoint succeeded, run rocky-promptiq.** Same rule — load and
-   execute the full skill at `~/.claude/skills/rocky-promptiq/SKILL.md`.
+   execute the full `rocky-promptiq` `SKILL.md` from your active skills
+   directory.
    It pulls unscored prompts, judges each against the rubric, persists
    each evaluation via `rocky prompt-eval`, and prints a per-batch
    summary.

@@ -261,10 +261,17 @@ enum Cmd {
         #[arg(long, default_value = "5")]
         limit: usize,
     },
-    /// Emit the project context summary (from `rocky explore`) as JSON.
-    /// Used by the rocky-checkpoint skill to ground topic extraction in the
-    /// project's vocabulary.
-    Context,
+    /// Read or update the project context summary as JSON.
+    /// Used by the /rocky-checkpoint and /rocky-backfill skills to ground topic
+    /// extraction in the project's vocabulary without requiring standalone API keys.
+    Context {
+        /// Save a new architectural summary for this project (resets commits_since_explore = 0)
+        #[arg(long)]
+        set: Option<String>,
+        /// Source files used to synthesize the summary (e.g. --source README.md --source AGENTS.md)
+        #[arg(long = "source")]
+        sources: Vec<String>,
+    },
     /// Inspect / drain the post-commit queue. Used by the rocky-checkpoint skill.
     Checkpoint {
         #[command(subcommand)]
@@ -273,7 +280,7 @@ enum Cmd {
     /// Log a prompt for PromptIQ scoring + the per-project quiz history.
     /// Generic primitive — call from any agent's hook, shell alias, IDE plugin.
     Prompt {
-        /// Where the prompt came from (claude, opencode, manual, ...)
+        /// Where the prompt came from (agy, claude, opencode, manual, ...)
         #[arg(long, default_value = "manual")]
         source: String,
         /// The prompt text. Reads from stdin if omitted.
@@ -362,10 +369,14 @@ enum Cmd {
     Classify,
 
     // ── Hooks (auto-invoked, you don't type these) ──────────────────────────
-    /// Claude Code hook — reads JSON from stdin, logs prompt (non-blocking)
-    Hook,
+    /// Agent prompt hook — reads JSON or text from stdin, logs prompt (non-blocking)
+    Hook {
+        /// Optional source agent name (e.g. agy, claude, opencode). Auto-detected if omitted.
+        #[arg(long)]
+        source: Option<String>,
+    },
     /// Silently queue the latest commit's diff for later batch processing.
-    /// Intended for the git post-commit hook in Claude-aware queue mode.
+    /// Intended for the git post-commit hook in agent-aware queue mode.
     /// No LLM call. The /rocky-checkpoint skill drains the queue at session end.
     PostCommit,
 }
@@ -374,21 +385,27 @@ enum Cmd {
 enum HookTarget {
     /// Git post-commit hook — silently queues each commit for the `/rocky-checkpoint` skill (default)
     Git,
-    /// Claude Code hook — logs prompts to `.rocky` for `rocky quiz` to review
-    Claude,
+    /// Agent prompt hook — configures automatic prompt logging for supported coding agents
+    Hook,
     /// Enable prompt logging for this project without the git hook
     Prompt,
-    /// Install the rocky-checkpoint and rocky-quiz skills (Claude Code + OpenCode).
-    /// Pass `--opencode` to also write to OpenCode's preferred path.
+    /// Install the Rocky skills across detected coding agents (AGY, Claude Code, OpenCode)
+    /// and optionally into the current workspace (.agents/skills/).
     Skills {
-        /// Also write skills to ~/.config/opencode/skills/ (in addition to the
-        /// Claude path, which OpenCode also discovers).
+        /// Also write skills to ./.agents/skills/ in the current repository
+        #[arg(long)]
+        workspace: bool,
+        /// Force writing to ~/.config/opencode/skills/ even if not yet created
         #[arg(long)]
         opencode: bool,
     },
-    /// Full agent-aware install: prompt logging + queue-mode git hook + skills
-    /// (Claude Code + OpenCode discoverable).
-    ClaudeAll,
+    /// Full universal agent integration: prompt logging + queue-mode git hook + skills
+    /// across all detected agents (AGY, Claude Code, OpenCode, plus optional workspace .agents/skills/).
+    All {
+        /// Also write skills to ./.agents/skills/ in the current repository
+        #[arg(long)]
+        workspace: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -396,7 +413,11 @@ enum CheckpointAction {
     /// Print the queued commits + their diffs as JSON. Read-only.
     Diff,
     /// Drain the queue for this project (call after extraction succeeds).
-    Mark,
+    Mark {
+        /// Only drain queued commits up to and including this queue row ID
+        #[arg(long)]
+        up_to_id: Option<i64>,
+    },
     /// Print recent commits + diffs as JSON for agent-driven backfill.
     /// Read-only — does not interact with the post-commit queue.
     History {
@@ -424,8 +445,8 @@ fn run() -> Result<()> {
     let cli = Cli::parse();
 
     // Hook subcommand runs before config/db setup — must be non-blocking
-    if matches!(cli.subcommand, Some(Cmd::Hook)) {
-        return run_hook();
+    if let Some(Cmd::Hook { ref source }) = cli.subcommand {
+        return run_hook(source.as_deref());
     }
 
     let cfg = Config::load()?;
@@ -441,21 +462,21 @@ fn run() -> Result<()> {
                         p.banner();
                         println!("  {} {msg}", "✓".truecolor(29, 158, 117));
                         println!();
-                        println!("  {}", "Rocky will run after every commit in this repo.".dimmed());
-                        println!("  {}", "Use  rocky quiz  for an on-demand session anytime.".dimmed());
+                        println!("  {}", "Rocky will queue each commit in this repo for /rocky-checkpoint.".dimmed());
+                        println!("  {}", "Use  rocky quiz  or  /rocky-quiz  for an on-demand session anytime.".dimmed());
                     } else {
                         println!("  {} {msg}", "✗".truecolor(226, 75, 74));
                     }
                 }
-                HookTarget::Claude => {
-                    let (ok, msg) = install_claude_hook()?;
+                HookTarget::Hook => {
+                    let (ok, msg) = install_agent_hook()?;
                     if ok {
                         p.banner();
                         println!("  {} {msg}", "✓".truecolor(29, 158, 117));
                         println!();
-                        println!("  {}", "Rocky will silently log every Claude Code prompt.".dimmed());
+                        println!("  {}", "Rocky will silently log agent prompts in enabled projects.".dimmed());
                         println!("  {}", "Run  rocky install prompt  in each project to enable logging there.".dimmed());
-                        println!("  {}", "Run  rocky quiz  to review topics from recent sessions.".dimmed());
+                        println!("  {}", "Run  /rocky-review  at the end of a session to checkpoint & score prompts.".dimmed());
                     } else {
                         println!("  {} {msg}", "✗".truecolor(226, 75, 74));
                     }
@@ -465,35 +486,27 @@ fn run() -> Result<()> {
                     if ok {
                         println!("  {} {msg}", "✓".truecolor(29, 158, 117));
                         println!("  {}", "Prompt logging enabled for this project.".dimmed());
-                        println!("  {}", "Run  rocky quiz  after a Claude Code session to review topics.".dimmed());
+                        println!("  {}", "Run  /rocky-review  or  rocky quiz  after a coding session.".dimmed());
                     } else {
                         println!("  {} {msg}", "✗".truecolor(226, 75, 74));
                     }
                 }
-                HookTarget::Skills { opencode } => {
+                HookTarget::Skills { workspace, opencode } => {
                     p.banner();
-                    let results = install_claude_skills()?;
-                    for (ok, msg) in &results {
-                        let glyph = if *ok { "✓".truecolor(29, 158, 117) } else { "·".dimmed() };
+                    for (ok, msg) in install_universal_skills(workspace, opencode)? {
+                        let glyph = if ok { "✓".truecolor(29, 158, 117) } else { "·".dimmed() };
                         println!("  {glyph} {msg}");
                     }
-                    if opencode {
-                        for (ok, msg) in install_opencode_skills()? {
-                            let glyph = if ok { "✓".truecolor(29, 158, 117) } else { "·".dimmed() };
-                            println!("  {glyph} {msg}");
-                        }
-                    }
                     println!();
-                    println!("  {}", "In Claude Code or OpenCode, type  /rocky-review  at the end of a session — runs checkpoint + promptiq in one go.".dimmed());
-                    println!("  {}", "For CI / automation, call  /rocky-checkpoint  or  /rocky-promptiq  directly so failures stay isolated.".dimmed());
-                    println!("  {}", "Type  /rocky-quiz  any time to drill the weakest topics.".dimmed());
-                    println!("  {}", "(OpenCode also discovers skills from ~/.claude/skills/, so the default install works for both.)".dimmed());
+                    println!("  {}", "In your coding agent (AGY, Claude Code, OpenCode), type  /rocky-review  at session end.".dimmed());
+                    println!("  {}", "For CI / automation, call  /rocky-checkpoint  or  /rocky-promptiq  directly.".dimmed());
+                    println!("  {}", "Type  /rocky-quiz  any time to drill your weakest topics.".dimmed());
                 }
-                HookTarget::ClaudeAll => {
+                HookTarget::All { workspace } => {
                     p.banner();
-                    println!("  {}", "Installing agent-aware integration (skill-driven default):".dimmed());
+                    println!("  {}", "Installing universal agent integration (skill-driven default):".dimmed());
 
-                    let (ok1, msg1) = install_claude_hook()?;
+                    let (ok1, msg1) = install_agent_hook()?;
                     println!("    {} {msg1}", if ok1 { "✓".truecolor(29, 158, 117) } else { "·".dimmed() });
 
                     let (ok3, msg3) = install_git_hook()?;
@@ -502,15 +515,15 @@ fn run() -> Result<()> {
                     let (ok4, msg4) = local_log::install_prompt_marker()?;
                     println!("    {} {msg4}", if ok4 { "✓".truecolor(29, 158, 117) } else { "·".dimmed() });
 
-                    for (ok, msg) in install_claude_skills()? {
+                    for (ok, msg) in install_universal_skills(workspace, false)? {
                         println!("    {} {msg}", if ok { "✓".truecolor(29, 158, 117) } else { "·".dimmed() });
                     }
 
                     println!();
-                    println!("  {}", "Next: run  rocky explore  to build the project context summary.".dimmed());
-                    println!("  {}", "Then in Claude Code or OpenCode:  /rocky-review  at the end of a session (checkpoint + promptiq in one go),".dimmed());
-                    println!("  {}", "or call  /rocky-checkpoint  /  /rocky-promptiq  individually for CI / scripted use.".dimmed());
-                    println!("  {}", "Type  /rocky-quiz  any time to drill the weakest topics.".dimmed());
+                    println!("  {}", "In your coding agent (AGY, Claude Code, OpenCode):".dimmed());
+                    println!("  {}", "  · Type  /rocky-review  at the end of a session (extracts topics + scores prompts).".dimmed());
+                    println!("  {}", "  · Type  /rocky-quiz    any time to drill your weakest topics.".dimmed());
+                    println!("  {}", "  · Run   rocky view     to open the interactive PKG dashboard in your browser.".dimmed());
                 }
             }
         }
@@ -524,8 +537,8 @@ fn run() -> Result<()> {
                         println!("  {} {msg}", "✗".truecolor(226, 75, 74));
                     }
                 }
-                HookTarget::Claude => {
-                    let (ok, msg) = uninstall_claude_hook()?;
+                HookTarget::Hook => {
+                    let (ok, msg) = uninstall_agent_hook()?;
                     if ok {
                         println!("  {} {msg}", "✓".truecolor(29, 158, 117));
                     } else {
@@ -540,24 +553,18 @@ fn run() -> Result<()> {
                         println!("  {} {msg}", "✗".truecolor(226, 75, 74));
                     }
                 }
-                HookTarget::Skills { opencode } => {
-                    for (ok, msg) in uninstall_claude_skills()? {
+                HookTarget::Skills { workspace, opencode } => {
+                    for (ok, msg) in uninstall_universal_skills(workspace, opencode)? {
                         let glyph = if ok { "✓".truecolor(29, 158, 117) } else { "·".dimmed() };
                         println!("  {glyph} {msg}");
                     }
-                    if opencode {
-                        for (ok, msg) in uninstall_opencode_skills()? {
-                            let glyph = if ok { "✓".truecolor(29, 158, 117) } else { "·".dimmed() };
-                            println!("  {glyph} {msg}");
-                        }
-                    }
                 }
-                HookTarget::ClaudeAll => {
-                    let _ = uninstall_claude_hook()?;
+                HookTarget::All { workspace } => {
+                    let _ = uninstall_agent_hook()?;
                     let _ = uninstall_git_hook()?;
                     let _ = local_log::uninstall_prompt_marker()?;
-                    let _ = uninstall_claude_skills()?;
-                    println!("  {} Agent integration removed.", "✓".truecolor(29, 158, 117));
+                    let _ = uninstall_universal_skills(workspace, true)?;
+                    println!("  {} Universal agent integration removed.", "✓".truecolor(29, 158, 117));
                 }
             }
         }
@@ -624,10 +631,16 @@ fn run() -> Result<()> {
         Some(Cmd::AddEdge { source, target, kind, description, strength }) => {
             run_add_edge(&db, &source, &target, &kind, &description, strength)?;
         }
-        Some(Cmd::Context) => emit_project_context_json(&db)?,
+        Some(Cmd::Context { set, sources }) => {
+            if let Some(summary) = set {
+                set_project_context_json(&db, &summary, &sources)?;
+            } else {
+                emit_project_context_json(&db)?;
+            }
+        }
         Some(Cmd::Checkpoint { action }) => match action {
             CheckpointAction::Diff => emit_checkpoint_diff_json(&db)?,
-            CheckpointAction::Mark => run_checkpoint_mark(&db)?,
+            CheckpointAction::Mark { up_to_id } => run_checkpoint_mark(&db, up_to_id)?,
             CheckpointAction::History { limit, all_authors } => {
                 emit_checkpoint_history_json(limit, all_authors)?
             }
@@ -668,7 +681,7 @@ fn run() -> Result<()> {
             run_diff(&db, &teacher, &session, &p, git_ref.as_deref(), staged, &cfg.edge_reuse, &cfg)?;
             auto_sync(&db, &cfg);
         }
-        Some(Cmd::Hook) => unreachable!(),
+        Some(Cmd::Hook { .. }) => unreachable!(),
         Some(Cmd::Sync { init, push, status }) => {
             run_sync(&db, &cfg, init, push, status)?;
         }
@@ -1543,13 +1556,14 @@ fn run_task(db: &Db, teacher: &Teacher, session: &Session, p: &personality::Pers
         .all_nodes()?
         .into_iter()
         .filter(|n| {
-            fsrs::classify(fsrs::retrievability(n.stability, n.last_reviewed)) == "known"
+            let (_, _, recall) = db.node_recall(n);
+            fsrs::classify(recall) == "known"
         })
         .map(|n| n.topic)
         .collect();
 
     // Manual invocations bypass the cooldown — the user is explicitly asking to learn.
-    // Automatic triggers (git hook, claude-code) respect the full cooldown + budget gate.
+    // Automatic triggers (git hook, agent) respect the full cooldown + budget gate.
     let (quiz_allowed, block_reason) = if mode == "manual" {
         session.can_quiz_manual()?
     } else {
@@ -1567,14 +1581,17 @@ fn run_task(db: &Db, teacher: &Teacher, session: &Session, p: &personality::Pers
         let node = db.get_node(topic)?;
         let classification = match &node {
             None => "new",
-            Some(n) => fsrs::classify(fsrs::retrievability(n.stability, n.last_reviewed)),
+            Some(n) => {
+                let (_, _, recall) = db.node_recall(n);
+                fsrs::classify(recall)
+            }
         };
 
         match classification {
             "known" => {
                 let r = node
                     .as_ref()
-                    .map(|n| fsrs::retrievability(n.stability, n.last_reviewed))
+                    .map(|n| db.node_recall(n).2)
                     .unwrap_or(1.0);
                 println!(
                     "{} {}",
@@ -1586,7 +1603,7 @@ fn run_task(db: &Db, teacher: &Teacher, session: &Session, p: &personality::Pers
             "stale" => {
                 stale_count += 1;
                 let n = node.as_ref().unwrap();
-                let r = fsrs::retrievability(n.stability, n.last_reviewed);
+                let (_, _, r) = db.node_recall(n);
                 println!(
                     "{} {}",
                     format!("  ~ {topic}").truecolor(239, 159, 39),
@@ -2045,7 +2062,7 @@ fn run_quiz_topic(db: &Db, teacher: &Teacher, session: &Session, p: &personality
 
     println!("\n  Topics matching \"{}\":\n", query);
     for (i, node) in matches.iter().enumerate() {
-        let r = fsrs::retrievability(node.stability, node.last_reviewed);
+        let (_, _, r) = db.node_recall(node);
         let cls = fsrs::classify(r);
         let label = format!("  [{}]  {} ({:.0}%)", i + 1, node.topic, r * 100.0);
         let colored = match cls {
@@ -2097,7 +2114,7 @@ fn run_quiz_topic(db: &Db, teacher: &Teacher, session: &Session, p: &personality
     let known_topic_names: Vec<String> = db
         .all_nodes()?
         .into_iter()
-        .filter(|n| fsrs::classify(fsrs::retrievability(n.stability, n.last_reviewed)) == "known")
+        .filter(|n| fsrs::classify(db.node_recall(n).2) == "known")
         .map(|n| n.topic)
         .collect();
 
@@ -2154,12 +2171,12 @@ fn run_quiz(db: &Db, teacher: &Teacher, session: &Session, p: &personality::Pers
     let mut due: Vec<_> = all_nodes
         .iter()
         .filter(|n| {
-            fsrs::classify(fsrs::retrievability(n.stability, n.last_reviewed)) != "known"
+            fsrs::classify(db.node_recall(n).2) != "known"
         })
         .collect();
     due.sort_by(|a, b| {
-        let ra = fsrs::retrievability(a.stability, a.last_reviewed);
-        let rb = fsrs::retrievability(b.stability, b.last_reviewed);
+        let ra = db.node_recall(a).2;
+        let rb = db.node_recall(b).2;
         ra.partial_cmp(&rb).unwrap_or(std::cmp::Ordering::Equal)
     });
 
@@ -2192,7 +2209,7 @@ fn run_quiz(db: &Db, teacher: &Teacher, session: &Session, p: &personality::Pers
 
     let known_topic_names: Vec<String> = all_nodes
         .iter()
-        .filter(|n| fsrs::classify(fsrs::retrievability(n.stability, n.last_reviewed)) == "known")
+        .filter(|n| fsrs::classify(db.node_recall(n).2) == "known")
         .map(|n| n.topic.clone())
         .collect();
 
@@ -2234,7 +2251,7 @@ fn run_quiz(db: &Db, teacher: &Teacher, session: &Session, p: &personality::Pers
 
     for node in &due {
         let topic = &node.topic;
-        let r = fsrs::retrievability(node.stability, node.last_reviewed);
+        let (_, _, r) = db.node_recall(node);
         let classification = fsrs::classify(r);
 
         if classification == "stale" {
@@ -2343,7 +2360,7 @@ fn delete_topics(
     println!("\n  {}:\n", heading);
 
     for (i, node) in matches.iter().enumerate() {
-        let r = fsrs::retrievability(node.stability, node.last_reviewed);
+        let (_, _, r) = db.node_recall(node);
         let cls = fsrs::classify(r);
         let color_fn: fn(&str) -> colored::ColoredString = match cls {
             "known" => |s| s.truecolor(29, 158, 117),
@@ -2507,7 +2524,7 @@ fn run_diff(
         .all_nodes()?
         .into_iter()
         .filter(|n| {
-            fsrs::classify(fsrs::retrievability(n.stability, n.last_reviewed)) == "known"
+            fsrs::classify(db.node_recall(n).2) == "known"
         })
         .map(|n| n.topic)
         .collect();
@@ -2526,14 +2543,14 @@ fn run_diff(
         let node = db.get_node(topic)?;
         let classification = match &node {
             None => "new",
-            Some(n) => fsrs::classify(fsrs::retrievability(n.stability, n.last_reviewed)),
+            Some(n) => fsrs::classify(db.node_recall(n).2),
         };
 
         match classification {
             "known" => {
                 let r = node
                     .as_ref()
-                    .map(|n| fsrs::retrievability(n.stability, n.last_reviewed))
+                    .map(|n| db.node_recall(n).2)
                     .unwrap_or(1.0);
                 println!(
                     "{} {}",
@@ -2545,7 +2562,7 @@ fn run_diff(
             "stale" => {
                 stale_count += 1;
                 let n = node.as_ref().unwrap();
-                let r = fsrs::retrievability(n.stability, n.last_reviewed);
+                let (_, _, r) = db.node_recall(n);
                 println!(
                     "{} {}",
                     format!("  ~ {topic}").truecolor(239, 159, 39),
@@ -2650,7 +2667,25 @@ fn run_export(db: &Db, cfg: &Config) -> Result<()> {
     Ok(())
 }
 
-fn run_hook() -> Result<()> {
+fn detect_agent_source(source_override: Option<&str>) -> String {
+    if let Some(s) = source_override {
+        let trimmed = s.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    if std::env::var("ANTIGRAVITY_CLI").is_ok() || std::env::var("AGY_SESSION").is_ok() {
+        "agy".to_string()
+    } else if std::env::var("OPENCODE").is_ok() {
+        "opencode".to_string()
+    } else if std::env::var("CLAUDECODE").is_ok() || std::env::var("CLAUDE_CODE_ENTRYPOINT").is_ok() {
+        "claude".to_string()
+    } else {
+        "agent".to_string()
+    }
+}
+
+fn run_hook(source_override: Option<&str>) -> Result<()> {
     // Only log if this project has Rocky hooks installed — never log globally.
     if !local_log::is_hook_installed() {
         return Ok(());
@@ -2658,22 +2693,32 @@ fn run_hook() -> Result<()> {
 
     let mut input = String::new();
     io::stdin().lock().read_to_string(&mut input).ok();
+    let trimmed_input = input.trim();
+    if trimmed_input.is_empty() {
+        return Ok(());
+    }
 
-    if let Ok(data) = serde_json::from_str::<serde_json::Value>(&input) {
-        if let Some(prompt) = data.get("prompt").and_then(|v| v.as_str()) {
-            let prompt = prompt.trim();
-            if !prompt.is_empty() {
-                // Per-project log (legacy, feeds `rocky logs`).
-                if let Some(log) = local_log::LocalLog::open_if_configured() {
-                    log.log_prompt(prompt).ok();
-                }
-                // Global PromptIQ log (canonical store, feeds /api/prompt-iq).
-                let project = std::env::current_dir()
-                    .ok()
-                    .and_then(|p| p.to_str().map(String::from))
-                    .unwrap_or_default();
-                let _ = promptiq::log_prompt(prompt, "claude", &project);
+    let prompt_opt: Option<String> = if let Ok(data) = serde_json::from_str::<serde_json::Value>(trimmed_input) {
+        data.get("prompt")
+            .or_else(|| data.get("user_prompt"))
+            .or_else(|| data.get("message"))
+            .or_else(|| data.get("text"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+    } else {
+        Some(trimmed_input.to_string())
+    };
+
+    if let Some(prompt) = prompt_opt {
+        if !prompt.is_empty() {
+            // Per-project log (legacy, feeds `rocky logs`).
+            if let Some(log) = local_log::LocalLog::open_if_configured() {
+                log.log_prompt(&prompt).ok();
             }
+            // Global PromptIQ log (canonical store, feeds /api/prompt-iq).
+            let project = local_log::repo_root().to_string_lossy().to_string();
+            let source = detect_agent_source(source_override);
+            let _ = promptiq::log_prompt(&prompt, &source, &project);
         }
     }
     Ok(())
@@ -2736,7 +2781,7 @@ fn run_logs() -> Result<()> {
     Ok(())
 }
 
-// ── git hooks ─────────────────────────────────────────────────────────────────
+// ── git & agent hooks ─────────────────────────────────────────────────────────
 
 fn rocky_bin_path() -> String {
     std::env::current_exe()
@@ -2748,11 +2793,12 @@ fn rocky_bin_path() -> String {
 
 
 fn uninstall_git_hook() -> Result<(bool, String)> {
-    let hook_path = std::path::Path::new(".git/hooks/post-commit");
+    let root = local_log::repo_root();
+    let hook_path = root.join(".git/hooks/post-commit");
     if !hook_path.exists() {
         return Ok((false, "no hook found".into()));
     }
-    let content = std::fs::read_to_string(hook_path)?;
+    let content = std::fs::read_to_string(&hook_path)?;
     if !content.contains("rocky") {
         return Ok((false, "hook not managed by Rocky".into()));
     }
@@ -2762,9 +2808,9 @@ fn uninstall_git_hook() -> Result<(bool, String)> {
         .collect::<Vec<_>>()
         .join("\n");
     if cleaned.trim().is_empty() || cleaned.trim() == "#!/bin/sh" {
-        std::fs::remove_file(hook_path)?;
+        std::fs::remove_file(&hook_path)?;
     } else {
-        std::fs::write(hook_path, cleaned)?;
+        std::fs::write(&hook_path, cleaned)?;
     }
     Ok((true, "git post-commit hook removed".into()))
 }
@@ -2773,7 +2819,7 @@ fn claude_settings_path() -> Option<std::path::PathBuf> {
     dirs::home_dir().map(|h| h.join(".claude").join("settings.json"))
 }
 
-fn install_claude_hook() -> Result<(bool, String)> {
+fn install_agent_hook() -> Result<(bool, String)> {
     let path = claude_settings_path()
         .ok_or_else(|| anyhow::anyhow!("could not locate home directory"))?;
 
@@ -2825,7 +2871,7 @@ fn install_claude_hook() -> Result<(bool, String)> {
         in_nested || in_flat
     });
     if already {
-        return Ok((false, "Claude Code hook already installed".into()));
+        return Ok((false, "agent prompt hook already installed".into()));
     }
 
     let entry = serde_json::json!({
@@ -2837,15 +2883,15 @@ fn install_claude_hook() -> Result<(bool, String)> {
         std::fs::create_dir_all(parent)?;
     }
     std::fs::write(&path, serde_json::to_string_pretty(&settings)?)?;
-    Ok((true, format!("Claude Code hook installed — added to {}", path.display())))
+    Ok((true, format!("agent prompt hook installed — added to {}", path.display())))
 }
 
-fn uninstall_claude_hook() -> Result<(bool, String)> {
+fn uninstall_agent_hook() -> Result<(bool, String)> {
     let path = claude_settings_path()
         .ok_or_else(|| anyhow::anyhow!("could not locate home directory"))?;
 
     if !path.exists() {
-        return Ok((false, "~/.claude/settings.json not found".into()));
+        return Ok((false, "agent hook settings not found".into()));
     }
 
     let text = std::fs::read_to_string(&path)?;
@@ -2880,11 +2926,11 @@ fn uninstall_claude_hook() -> Result<(bool, String)> {
     };
 
     if !removed {
-        return Ok((false, "Claude Code hook not found in settings.json".into()));
+        return Ok((false, "agent prompt hook not found in settings.json".into()));
     }
 
     std::fs::write(&path, serde_json::to_string_pretty(&settings)?)?;
-    Ok((true, "Claude Code hook removed".into()))
+    Ok((true, "agent prompt hook removed".into()))
 }
 
 /// Like install_git_hook but uses queue-mode (`rocky post-commit`) so commits
@@ -2897,14 +2943,15 @@ fn uninstall_claude_hook() -> Result<(bool, String)> {
 /// path), it's transparently replaced with the queue-mode invocation so users
 /// who installed earlier versions get fixed by re-running `rocky install`.
 fn install_git_hook() -> Result<(bool, String)> {
-    let hook_path = std::path::Path::new(".git/hooks/post-commit");
-    if !std::path::Path::new(".git").exists() {
+    let root = local_log::repo_root();
+    if !root.join(".git").exists() {
         return Ok((false, "not a git repository".into()));
     }
+    let hook_path = root.join(".git/hooks/post-commit");
     let bin = rocky_bin_path();
     let cmd = format!("{bin} post-commit");
     if hook_path.exists() {
-        let existing = std::fs::read_to_string(hook_path)?;
+        let existing = std::fs::read_to_string(&hook_path)?;
         if existing.contains("post-commit") {
             return Ok((false, "queue-mode git hook already installed".into()));
         }
@@ -2913,18 +2960,21 @@ fn install_git_hook() -> Result<(bool, String)> {
             let updated = existing
                 .replace(&format!("{bin} diff"), &cmd)
                 .replace("rocky diff", &cmd);
-            std::fs::write(hook_path, updated)?;
+            std::fs::write(&hook_path, updated)?;
             local_log::ensure_gitignored()?;
             return Ok((true, "git hook upgraded from legacy `rocky diff` to queue mode".into()));
         }
         let appended = format!("{existing}\n{cmd}\n");
-        std::fs::write(hook_path, appended)?;
+        std::fs::write(&hook_path, appended)?;
     } else {
-        std::fs::write(hook_path, format!("#!/bin/sh\n{cmd}\n"))?;
+        if let Some(parent) = hook_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&hook_path, format!("#!/bin/sh\n{cmd}\n"))?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(hook_path, std::fs::Permissions::from_mode(0o755))?;
+            std::fs::set_permissions(&hook_path, std::fs::Permissions::from_mode(0o755))?;
         }
     }
     local_log::ensure_gitignored()?;
@@ -2933,23 +2983,21 @@ fn install_git_hook() -> Result<(bool, String)> {
 
 // ── skill-facing CLI primitives ──────────────────────────────────────────────
 //
-// These commands exist for the rocky-checkpoint and rocky-quiz Claude Code skills.
+// These commands exist for the rocky-checkpoint and rocky-quiz agent skills.
 // They are pure storage/lookup wrappers — no LLM calls — so the agent (which is
 // already running and has full context) does the thinking, and Rocky just records
 // the result.
 
 fn project_path_str() -> Result<String> {
-    Ok(std::env::current_dir()?
-        .canonicalize()?
+    Ok(local_log::repo_root()
         .to_string_lossy()
         .to_string())
 }
 
 fn project_repo_name() -> String {
-    std::env::current_dir()
-        .ok()
-        .and_then(|p| p.canonicalize().ok())
-        .and_then(|p| p.file_name().map(|s| s.to_string_lossy().into_owned()))
+    local_log::repo_root()
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default()
 }
 
@@ -3020,6 +3068,12 @@ fn emit_project_context_json(db: &Db) -> Result<()> {
     Ok(())
 }
 
+fn set_project_context_json(db: &Db, summary: &str, sources: &[String]) -> Result<()> {
+    let project_path = project_path_str()?;
+    db.upsert_project_context(&project_path, summary.trim(), sources)?;
+    emit_project_context_json(db)
+}
+
 fn emit_checkpoint_diff_json(db: &Db) -> Result<()> {
     let project_path = project_path_str()?;
     let pending = db.peek_pending_diffs(&project_path)?;
@@ -3040,12 +3094,13 @@ fn emit_checkpoint_diff_json(db: &Db) -> Result<()> {
     Ok(())
 }
 
-fn run_checkpoint_mark(db: &Db) -> Result<()> {
+fn run_checkpoint_mark(db: &Db, up_to_id: Option<i64>) -> Result<()> {
     let project_path = project_path_str()?;
-    let drained = db.drain_pending_diffs(&project_path)?;
+    let drained = db.drain_pending_diffs_up_to(&project_path, up_to_id)?;
     let envelope = serde_json::json!({
         "project_path": project_path,
         "drained": drained.len(),
+        "up_to_id": up_to_id,
     });
     println!("{}", serde_json::to_string_pretty(&envelope)?);
     Ok(())
@@ -3410,7 +3465,7 @@ fn run_delete_topic(db: &Db, topic_query: &str) -> Result<()> {
     Ok(())
 }
 
-// ── claude code skill installer ──────────────────────────────────────────────
+// ── universal agent skill installer ──────────────────────────────────────────
 
 const SKILL_CHECKPOINT: &str = include_str!("../skills/rocky-checkpoint/SKILL.md");
 const SKILL_QUIZ: &str = include_str!("../skills/rocky-quiz/SKILL.md");
@@ -3422,83 +3477,83 @@ const SKILL_BACKFILL: &str = include_str!("../skills/rocky-backfill/SKILL.md");
 /// failures stay isolated to their own queue.
 const SKILL_REVIEW: &str = include_str!("../skills/rocky-review/SKILL.md");
 
-fn claude_skills_dir() -> Result<std::path::PathBuf> {
-    let home = dirs::home_dir().context("could not resolve home directory")?;
-    Ok(home.join(".claude").join("skills"))
-}
+const ALL_SKILLS: &[(&str, &str)] = &[
+    ("rocky-checkpoint", SKILL_CHECKPOINT),
+    ("rocky-quiz", SKILL_QUIZ),
+    ("rocky-promptiq", SKILL_PROMPTIQ_RESCORE),
+    ("rocky-backfill", SKILL_BACKFILL),
+    ("rocky-review", SKILL_REVIEW),
+];
 
-fn opencode_skills_dir() -> Result<std::path::PathBuf> {
+fn detect_skill_target_dirs(workspace: bool, force_opencode: bool) -> Result<Vec<(String, std::path::PathBuf)>> {
     let home = dirs::home_dir().context("could not resolve home directory")?;
-    Ok(home.join(".config").join("opencode").join("skills"))
-}
+    let mut targets: Vec<(String, std::path::PathBuf)> = Vec::new();
 
-fn install_claude_skills() -> Result<Vec<(bool, String)>> {
-    let base = claude_skills_dir()?;
-    std::fs::create_dir_all(&base)?;
-    let skills = [
-        ("rocky-checkpoint", SKILL_CHECKPOINT),
-        ("rocky-quiz", SKILL_QUIZ),
-        ("rocky-promptiq", SKILL_PROMPTIQ_RESCORE),
-        ("rocky-backfill", SKILL_BACKFILL),
-        ("rocky-review", SKILL_REVIEW),
-    ];
-    let mut out = Vec::new();
-    for (name, body) in skills {
-        let dir = base.join(name);
-        std::fs::create_dir_all(&dir)?;
-        let path = dir.join("SKILL.md");
-        std::fs::write(&path, body)?;
-        out.push((true, format!("installed skill: {} → {}", name, path.display())));
+    // 1. Antigravity / AGY (~/.gemini/config/skills)
+    let gemini_dir = home.join(".gemini");
+    if gemini_dir.exists() {
+        targets.push(("agy".into(), gemini_dir.join("config").join("skills")));
     }
-    Ok(out)
+
+    // 2. Claude Code (~/.claude/skills)
+    let claude_dir = home.join(".claude");
+    if claude_dir.exists() {
+        targets.push(("claude".into(), claude_dir.join("skills")));
+    }
+
+    // 3. OpenCode (~/.config/opencode/skills)
+    let opencode_dir = home.join(".config").join("opencode");
+    if opencode_dir.exists() || force_opencode {
+        targets.push(("opencode".into(), opencode_dir.join("skills")));
+    }
+
+    // Fallback: if no global agent directory exists yet and workspace wasn't the only target,
+    // default to ~/.claude/skills and ~/.gemini/config/skills so skills are ready.
+    if targets.is_empty() && !workspace {
+        targets.push(("claude".into(), claude_dir.join("skills")));
+        targets.push(("agy".into(), gemini_dir.join("config").join("skills")));
+    }
+
+    // 4. Workspace-local (.agents/skills in repo root)
+    let root = local_log::repo_root();
+    if workspace || root.join(".agents").exists() {
+        targets.push(("workspace".into(), root.join(".agents").join("skills")));
+    }
+
+    Ok(targets)
 }
 
-fn uninstall_claude_skills() -> Result<Vec<(bool, String)>> {
-    let base = claude_skills_dir()?;
+fn install_universal_skills(workspace: bool, force_opencode: bool) -> Result<Vec<(bool, String)>> {
+    let targets = detect_skill_target_dirs(workspace, force_opencode)?;
     let mut out = Vec::new();
-    for name in ["rocky-checkpoint", "rocky-quiz", "rocky-promptiq", "rocky-backfill", "rocky-review"] {
-        let dir = base.join(name);
-        if dir.exists() {
-            std::fs::remove_dir_all(&dir)?;
-            out.push((true, format!("removed skill: {name}")));
-        } else {
-            out.push((false, format!("skill not present: {name}")));
+    for (agent_label, base) in targets {
+        std::fs::create_dir_all(&base)?;
+        for (name, body) in ALL_SKILLS {
+            let dir = base.join(name);
+            std::fs::create_dir_all(&dir)?;
+            let path = dir.join("SKILL.md");
+            std::fs::write(&path, body)?;
+            out.push((
+                true,
+                format!("installed skill ({agent_label}): {name} → {}", path.display()),
+            ));
         }
     }
     Ok(out)
 }
 
-fn install_opencode_skills() -> Result<Vec<(bool, String)>> {
-    let base = opencode_skills_dir()?;
-    std::fs::create_dir_all(&base)?;
-    let skills = [
-        ("rocky-checkpoint", SKILL_CHECKPOINT),
-        ("rocky-quiz", SKILL_QUIZ),
-        ("rocky-promptiq", SKILL_PROMPTIQ_RESCORE),
-        ("rocky-backfill", SKILL_BACKFILL),
-        ("rocky-review", SKILL_REVIEW),
-    ];
+fn uninstall_universal_skills(workspace: bool, force_opencode: bool) -> Result<Vec<(bool, String)>> {
+    let targets = detect_skill_target_dirs(workspace, force_opencode)?;
     let mut out = Vec::new();
-    for (name, body) in skills {
-        let dir = base.join(name);
-        std::fs::create_dir_all(&dir)?;
-        let path = dir.join("SKILL.md");
-        std::fs::write(&path, body)?;
-        out.push((true, format!("installed (opencode): {} → {}", name, path.display())));
-    }
-    Ok(out)
-}
-
-fn uninstall_opencode_skills() -> Result<Vec<(bool, String)>> {
-    let base = opencode_skills_dir()?;
-    let mut out = Vec::new();
-    for name in ["rocky-checkpoint", "rocky-quiz", "rocky-promptiq", "rocky-backfill", "rocky-review"] {
-        let dir = base.join(name);
-        if dir.exists() {
-            std::fs::remove_dir_all(&dir)?;
-            out.push((true, format!("removed (opencode): {name}")));
-        } else {
-            out.push((false, format!("skill not present (opencode): {name}")));
+    for (agent_label, base) in targets {
+        for (name, _) in ALL_SKILLS {
+            let dir = base.join(name);
+            if dir.exists() {
+                std::fs::remove_dir_all(&dir)?;
+                out.push((true, format!("removed skill ({agent_label}): {name}")));
+            } else {
+                out.push((false, format!("skill not present ({agent_label}): {name}")));
+            }
         }
     }
     Ok(out)
@@ -3531,10 +3586,7 @@ fn run_feedback() -> Result<()> {
 }
 
 fn run_post_commit(db: &Db) -> Result<()> {
-    let project_path = std::env::current_dir()?
-        .canonicalize()?
-        .to_string_lossy()
-        .to_string();
+    let project_path = project_path_str()?;
 
     let sha = std::process::Command::new("git")
         .args(["rev-parse", "HEAD"])
@@ -4163,8 +4215,8 @@ fn run_dedupe(db: &Db, teacher: &Teacher, dry_run: bool, auto: bool) -> Result<(
 /// If the project context is missing or stale, print a one-line nudge.
 /// Stale = > 20 commits since explore OR > 14 days since last_explored_at.
 fn nudge_if_context_stale(db: &Db) {
-    let project_path = match std::env::current_dir().and_then(|p| p.canonicalize()) {
-        Ok(p) => p.to_string_lossy().to_string(),
+    let project_path = match project_path_str() {
+        Ok(p) => p,
         Err(_) => return,
     };
     let ctx = match db.get_project_context(&project_path) {
@@ -4173,7 +4225,7 @@ fn nudge_if_context_stale(db: &Db) {
             println!(
                 "\n  {} {}",
                 "·".dimmed(),
-                "No project context yet — run  rocky explore  to ground future questions in real architecture.".dimmed()
+                "No project context yet — run  /rocky-checkpoint  or  rocky explore  to ground future questions in real architecture.".dimmed()
             );
             return;
         }
@@ -4193,7 +4245,7 @@ fn nudge_if_context_stale(db: &Db) {
             "context is over 14 days old".into()
         };
         println!(
-            "\n  {} Project context is stale ({}). Run  rocky explore  to refresh.",
+            "\n  {} Project context is stale ({}). Run  /rocky-checkpoint  or  rocky explore  to refresh.",
             "!".truecolor(239, 159, 39),
             reason
         );
@@ -4203,6 +4255,8 @@ fn nudge_if_context_stale(db: &Db) {
 // ── rocky explore ─────────────────────────────────────────────────────────────
 
 const EXPLORE_DOC_FILES: &[&str] = &[
+    "AGENTS.md",
+    "GEMINI.md",
     "CLAUDE.md",
     "README.md",
     "README",
@@ -4210,6 +4264,7 @@ const EXPLORE_DOC_FILES: &[&str] = &[
     "ARCHITECTURE.md",
     "architecture.md",
     "DESIGN.md",
+    "CONTRIBUTING.md",
 ];
 
 const EXPLORE_DOC_DIRS: &[&str] = &[
@@ -4224,17 +4279,14 @@ const MAX_EXPLORE_FILE_BYTES: u64 = 64 * 1024;
 const MAX_EXPLORE_DOCS: usize = 12;
 
 fn show_project_context(db: &Db) -> Result<()> {
-    let project_path = std::env::current_dir()?
-        .canonicalize()?
-        .to_string_lossy()
-        .to_string();
+    let project_path = project_path_str()?;
     print_header();
     println!("  Project: {}\n", project_path.dimmed());
 
     let ctx = match db.get_project_context(&project_path)? {
         Some(c) => c,
         None => {
-            println!("  No project context stored. Run  rocky explore  to generate one.\n");
+            println!("  No project context stored. Run  /rocky-checkpoint  in your agent or  rocky explore  to generate one.\n");
             return Ok(());
         }
     };
@@ -4252,16 +4304,13 @@ fn show_project_context(db: &Db) -> Result<()> {
     println!("  {}", div.dimmed());
     println!("\n{}\n", ctx.summary);
     println!("  {}", div.dimmed());
-    println!("  {}", "Re-run with  rocky explore --force  to regenerate.".dimmed());
+    println!("  {}", "Re-run with  rocky explore --force  or  rocky context --set  to regenerate.".dimmed());
     println!();
     Ok(())
 }
 
 fn run_explore(db: &Db, teacher: &Teacher, force: bool, quiet: bool) -> Result<()> {
-    let project_path = std::env::current_dir()?
-        .canonicalize()?
-        .to_string_lossy()
-        .to_string();
+    let project_path = project_path_str()?;
     let project_name = std::path::Path::new(&project_path)
         .file_name()
         .map(|s| s.to_string_lossy().to_string())

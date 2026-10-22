@@ -45,12 +45,17 @@ PKG is global (`~/.rocky/graph.db`); merge by meaning across projects.
    Look for matches by *meaning*, not just name. Cross-project merges go to
    the existing canonical name.
 
-4. **Read this project's context**:
+4. **Read (and if needed, populate) this project's context**:
    ```bash
    rocky context
    ```
-   Use `summary` to ground topic naming. `null` summary → suggest
-   `rocky explore` first, but continue.
+   Use `summary` to ground topic naming. If `summary` is `null` or stale
+   (`commits_since_explore > 20`), synthesize a 3–5 paragraph architectural
+   summary from the repo's docs (`README.md`, `AGENTS.md`, `GEMINI.md`,
+   `CLAUDE.md`, `docs/decisions/`) and recent commits, and save it via:
+   ```bash
+   rocky context --set "<3-5 paragraph architectural summary>" --source "README.md"
+   ```
 
 5. **Extract topics commit-by-commit.** For each commit:
    - 1–3 atomic learnings — one specific concept, pattern, or implementation

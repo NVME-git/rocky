@@ -48,12 +48,18 @@ Run these steps in order. Stop and report if any step fails.
    Every existing topic. Look for matches by *meaning*, not just name. A
    topic in another project on the same idea should be merged, not duplicated.
 
-3. **Read this project's context**:
+3. **Read (and if needed, populate) this project's context**:
    ```bash
    rocky context
    ```
    Use `summary` to ground topic naming in this codebase's vocabulary.
-   `null` summary → suggest `rocky explore` first, but continue.
+   If `summary` is `null` or stale (`commits_since_explore > 20`), synthesize
+   a 3–5 paragraph architectural summary yourself from the repo's docs
+   (`README.md`, `AGENTS.md`, `GEMINI.md`, `CLAUDE.md`, `docs/decisions/`)
+   and recent commits, and persist it directly (no API key needed):
+   ```bash
+   rocky context --set "<3-5 paragraph architectural summary>" --source "README.md"
+   ```
 
 4. **Extract topics — two passes.**
 
@@ -199,10 +205,11 @@ Run these steps in order. Stop and report if any step fails.
    not just restate the topic names. `rocky add-edge` is idempotent on
    duplicate (source, target, kind) — duplicates are silently skipped.
 
-8. **Drain the queue**:
+8. **Drain the queue** (passing the highest `id` from step 1's `commits[]` so any commit that landed mid-checkpoint is preserved):
    ```bash
-   rocky checkpoint mark
+   rocky checkpoint mark --up-to-id <max_id>
    ```
+   *(If `commits[]` was empty in step 1, skip `rocky checkpoint mark`.)*
 
 9. **Report**, one line. Mention both extraction sources and cross-project
    merges:

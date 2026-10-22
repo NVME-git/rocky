@@ -11,6 +11,25 @@ use rusqlite::{Connection, params};
 
 const LOG_FILE: &str = ".rocky";
 
+/// Resolve the git repository top-level directory, falling back to the current working directory.
+pub fn repo_root() -> PathBuf {
+    if let Ok(out) = std::process::Command::new("git")
+        .args(["rev-parse", "--show-toplevel"])
+        .output()
+    {
+        if out.status.success() {
+            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !s.is_empty() {
+                let p = PathBuf::from(&s);
+                return p.canonicalize().unwrap_or(p);
+            }
+        }
+    }
+    std::env::current_dir()
+        .and_then(|p| p.canonicalize())
+        .unwrap_or_else(|_| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
+}
+
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS prompts (
     id        INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -33,23 +52,24 @@ pub struct LocalLog {
 }
 
 impl LocalLog {
-    /// Returns a LocalLog for the current directory if Rocky hooks are installed here.
+    /// Returns a LocalLog for the current repository if Rocky hooks are installed here.
     /// Returns None if this project hasn't opted in.
     pub fn open_if_configured() -> Option<Self> {
         if !is_hook_installed() {
             return None;
         }
-        Some(Self { path: PathBuf::from(LOG_FILE) })
+        Some(Self { path: repo_root().join(LOG_FILE) })
     }
 
     /// Opens an existing `.rocky` log regardless of hook status (for `rocky logs`).
     pub fn open_existing() -> Option<Self> {
-        let path = PathBuf::from(LOG_FILE);
+        let path = repo_root().join(LOG_FILE);
         if path.exists() { Some(Self { path }) } else { None }
     }
 
     fn connect(&self) -> Result<Connection> {
         let conn = Connection::open(&self.path)?;
+        conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;")?;
         conn.execute_batch(SCHEMA)?;
         Ok(conn)
     }
@@ -122,10 +142,11 @@ const PROMPT_MARKER: &str = ".rocky-project";
 /// Returns true if this project has opted in to Rocky prompt logging.
 /// Either via the git post-commit hook or via the lightweight `.rocky-project` marker.
 pub fn is_hook_installed() -> bool {
-    if Path::new(PROMPT_MARKER).exists() {
+    let root = repo_root();
+    if root.join(PROMPT_MARKER).exists() || Path::new(PROMPT_MARKER).exists() {
         return true;
     }
-    let hook = Path::new(".git/hooks/post-commit");
+    let hook = root.join(".git/hooks/post-commit");
     if !hook.exists() {
         return false;
     }
@@ -136,10 +157,12 @@ pub fn is_hook_installed() -> bool {
 
 /// Create `.rocky-project` marker to opt this project in to prompt logging.
 pub fn install_prompt_marker() -> anyhow::Result<(bool, String)> {
-    if Path::new(PROMPT_MARKER).exists() {
+    let root = repo_root();
+    let marker = root.join(PROMPT_MARKER);
+    if marker.exists() {
         return Ok((false, "prompt logging already enabled for this project".into()));
     }
-    std::fs::write(PROMPT_MARKER, "")?;
+    std::fs::write(&marker, "")?;
     ensure_gitignored()?;
     ensure_marker_gitignored()?;
     Ok((true, "prompt logging enabled for this project".into()))
@@ -147,7 +170,8 @@ pub fn install_prompt_marker() -> anyhow::Result<(bool, String)> {
 
 /// Remove `.rocky-project` marker.
 pub fn uninstall_prompt_marker() -> anyhow::Result<(bool, String)> {
-    let path = Path::new(PROMPT_MARKER);
+    let root = repo_root();
+    let path = root.join(PROMPT_MARKER);
     if !path.exists() {
         return Ok((false, "prompt logging not enabled for this project".into()));
     }
@@ -156,32 +180,32 @@ pub fn uninstall_prompt_marker() -> anyhow::Result<(bool, String)> {
 }
 
 fn ensure_marker_gitignored() -> anyhow::Result<()> {
-    let gitignore = Path::new(".gitignore");
+    let gitignore = repo_root().join(".gitignore");
     if gitignore.exists() {
-        let content = std::fs::read_to_string(gitignore)?;
+        let content = std::fs::read_to_string(&gitignore)?;
         if content.lines().any(|l| l.trim() == PROMPT_MARKER) {
             return Ok(());
         }
         let updated = format!("{}\n{PROMPT_MARKER}\n", content.trim_end());
-        std::fs::write(gitignore, updated)?;
+        std::fs::write(&gitignore, updated)?;
     } else {
-        std::fs::write(gitignore, format!("{PROMPT_MARKER}\n"))?;
+        std::fs::write(&gitignore, format!("{PROMPT_MARKER}\n"))?;
     }
     Ok(())
 }
 
 /// Ensures `.rocky` is listed in `.gitignore`. Creates `.gitignore` if absent.
 pub fn ensure_gitignored() -> Result<()> {
-    let gitignore = Path::new(".gitignore");
+    let gitignore = repo_root().join(".gitignore");
     if gitignore.exists() {
-        let content = std::fs::read_to_string(gitignore)?;
+        let content = std::fs::read_to_string(&gitignore)?;
         if content.lines().any(|l| l.trim() == ".rocky") {
             return Ok(());
         }
         let updated = format!("{}\n.rocky\n", content.trim_end());
-        std::fs::write(gitignore, updated)?;
+        std::fs::write(&gitignore, updated)?;
     } else {
-        std::fs::write(gitignore, ".rocky\n")?;
+        std::fs::write(&gitignore, ".rocky\n")?;
     }
     Ok(())
 }

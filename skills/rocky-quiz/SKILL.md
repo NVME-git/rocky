@@ -140,7 +140,7 @@ for the unanswered topic.
 ## Voice mode (out of scope)
 
 Voice answers (mic input, TTS) only work in `rocky quiz --voice` (CLI) or
-the web UI's push-to-talk button. Inside Claude Code the answer is text.
+the web UI's push-to-talk button. Inside your coding agent the answer is text.
 If the user asks for voice, point them to those interfaces.
 
 ## Boundaries
