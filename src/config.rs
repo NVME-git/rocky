@@ -553,8 +553,10 @@ mod tests {
 
     #[test]
     fn local_config_cannot_override_security_sensitive_sections() {
-        let mut cfg = Config::default();
-        cfg.privacy_strict = true;
+        let mut cfg = Config {
+            privacy_strict: true,
+            ..Config::default()
+        };
         let orig_ollama = cfg.ollama_base_url.clone();
         let orig_voice_bin = cfg.voice.binary.clone();
         let orig_pkg_dir = cfg.pkg_dir.clone();

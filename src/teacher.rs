@@ -560,6 +560,7 @@ Use the exact topic string provided, unchanged."#;
     }
 
     /// Generate a cross-concept question that asks how two connected topics interact.
+    #[allow(clippy::too_many_arguments)]
     pub fn generate_cross_concept_question(
         &self,
         topic_a: &str,
@@ -690,7 +691,7 @@ Return ONLY valid JSON of this exact shape:
             user.push_str(&format!("Diff excerpt:\n{excerpt}\n"));
         }
 
-        let raw = self.ask_with_overrides(&system, &user, None, 2048)?;
+        let raw = self.ask_with_overrides(system, &user, None, 2048)?;
         let cleaned = strip_code_fence(&raw);
 
         #[derive(Deserialize)]

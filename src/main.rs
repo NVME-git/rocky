@@ -890,14 +890,14 @@ fn parse_since_days(since: &str) -> Option<i64> {
 
 fn list_topics(db: &Db, since: Option<&str>) -> Result<()> {
     print_header();
-    let cutoff: Option<chrono::NaiveDate> = since.and_then(|s| parse_since_days(s)).map(|days| {
+    let cutoff: Option<chrono::NaiveDate> = since.and_then(parse_since_days).map(|days| {
         chrono::Local::now().date_naive() - chrono::Duration::days(days)
     });
 
     let nodes: Vec<_> = db.all_nodes()?
         .into_iter()
         .filter(|n| !n.kind.is_domain())
-        .filter(|n| cutoff.map_or(true, |c| n.created_at >= c))
+        .filter(|n| cutoff.is_none_or(|c| n.created_at >= c))
         .collect();
 
     if nodes.is_empty() {
@@ -910,8 +910,8 @@ fn list_topics(db: &Db, since: Option<&str>) -> Result<()> {
     }
 
     println!(
-        "\n  {:<35} {:<14} {:<14} {:<14} {:<7} {:<7} {:<7} {}",
-        "Topic", "Domain", "Kind", "Recall", "Stab", "Diff", "Reviews", "Last Reviewed"
+        "\n  {:<35} {:<14} {:<14} {:<14} {:<7} {:<7} {:<7} Last Reviewed",
+        "Topic", "Domain", "Kind", "Recall", "Stab", "Diff", "Reviews"
     );
     println!("  {}", "─".repeat(115).dimmed());
 
@@ -1679,6 +1679,7 @@ fn run_task(db: &Db, teacher: &Teacher, session: &Session, p: &personality::Pers
 }
 
 /// Returns `(quiz_counted, node_added)`.
+#[allow(clippy::too_many_arguments)]
 fn run_socratic_loop(
     db: &Db,
     teacher: &Teacher,
@@ -2504,6 +2505,7 @@ fn truncate_diff(diff: &str) -> String {
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_diff(
     db: &Db,
     teacher: &Teacher,
@@ -3208,13 +3210,13 @@ fn node_to_json(db: &Db, n: &node::Node) -> serde_json::Value {
 }
 
 fn emit_topics_json(db: &Db, since: Option<&str>) -> Result<()> {
-    let cutoff: Option<chrono::NaiveDate> = since.and_then(|s| parse_since_days(s)).map(|days| {
+    let cutoff: Option<chrono::NaiveDate> = since.and_then(parse_since_days).map(|days| {
         chrono::Local::now().date_naive() - chrono::Duration::days(days)
     });
     let nodes: Vec<serde_json::Value> = db.all_nodes()?
         .into_iter()
         .filter(|n| !n.kind.is_domain())
-        .filter(|n| cutoff.map_or(true, |c| n.created_at >= c))
+        .filter(|n| cutoff.is_none_or(|c| n.created_at >= c))
         .map(|n| node_to_json(db, &n))
         .collect();
     println!("{}", serde_json::to_string_pretty(&nodes)?);
@@ -3351,6 +3353,7 @@ fn emit_checkpoint_history_json(limit: usize, all_authors: bool) -> Result<()> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_add_topic(
     db: &Db,
     name: &str,
@@ -3997,7 +4000,7 @@ fn detect_repo_name() -> String {
                 .rsplit('/')
                 .next()
                 .or_else(|| url.trim_end_matches(".git").rsplit(':').next()
-                    .and_then(|s| s.split('/').last()))
+                    .and_then(|s| s.split('/').next_back()))
                 .unwrap_or("")
                 .to_string();
             if !name.is_empty() { return name; }
@@ -4103,7 +4106,6 @@ fn pick_least_asked(
     bank.iter()
         .enumerate()
         .min_by_key(|(_, q)| q.asked_count)
-        .map(|(i, q)| (i, q))
 }
 
 // ── Voice CLI helper ──────────────────────────────────────────────────────────

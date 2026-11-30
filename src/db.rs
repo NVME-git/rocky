@@ -216,36 +216,45 @@ impl Db {
     fn connect(&self) -> Result<Connection> {
         let conn = Connection::open(&self.path)
             .with_context(|| format!("opening {:?}", self.path))?;
-        conn.execute_batch(
-            "PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;",
-        )?;
+        conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;")?;
         Ok(conn)
     }
 
     fn init(&self) -> Result<()> {
         let conn = self.connect()?;
+        // Enable WAL once on open (persistent across connections).
+        conn.execute_batch("PRAGMA journal_mode = WAL;")?;
         conn.execute_batch(SCHEMA)?;
-        // Migrations for existing databases (all idempotent — ignored if column already exists)
-        let _ = conn.execute("ALTER TABLE nodes ADD COLUMN domain TEXT NOT NULL DEFAULT ''", []);
-        let _ = conn.execute("ALTER TABLE nodes ADD COLUMN canonical_question TEXT NOT NULL DEFAULT ''", []);
-        let _ = conn.execute("ALTER TABLE nodes ADD COLUMN canonical_answer TEXT NOT NULL DEFAULT ''", []);
-        let _ = conn.execute("ALTER TABLE nodes ADD COLUMN canonical_clue TEXT NOT NULL DEFAULT ''", []);
-        let _ = conn.execute("ALTER TABLE nodes ADD COLUMN repo TEXT NOT NULL DEFAULT ''", []);
-        let _ = conn.execute("ALTER TABLE edges ADD COLUMN last_fired_session INTEGER", []);
-        let _ = conn.execute("ALTER TABLE nodes ADD COLUMN encounter_count INTEGER NOT NULL DEFAULT 1", []);
-        let _ = conn.execute("ALTER TABLE nodes ADD COLUMN source_commits TEXT NOT NULL DEFAULT '[]'", []);
-        let _ = conn.execute("ALTER TABLE nodes ADD COLUMN question_bank TEXT NOT NULL DEFAULT '[]'", []);
-        let _ = conn.execute("ALTER TABLE nodes ADD COLUMN repos TEXT NOT NULL DEFAULT '[]'", []);
-        // Soft-delete: NULL = active, ISO timestamp = sitting in the recycle bin.
-        let _ = conn.execute("ALTER TABLE nodes ADD COLUMN discarded_at TEXT", []);
-        let _ = conn.execute("CREATE INDEX IF NOT EXISTS nodes_discarded ON nodes(discarded_at)", []);
-        // Backfill: topics created before record_topic_encounter was invoked on
-        // the no-commit path landed with `repo` set but `repos[]` empty. The
-        // invariant is `repos[] ⊇ {repo}` — restore it idempotently.
-        let _ = conn.execute(
-            "UPDATE nodes SET repos = json_array(repo) WHERE repo != '' AND json_array_length(repos) = 0",
-            [],
-        );
+
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version < 1 {
+            // Idempotent v1 migrations for databases created before user_version tracking
+            for sql in [
+                "ALTER TABLE nodes ADD COLUMN domain TEXT NOT NULL DEFAULT ''",
+                "ALTER TABLE nodes ADD COLUMN canonical_question TEXT NOT NULL DEFAULT ''",
+                "ALTER TABLE nodes ADD COLUMN canonical_answer TEXT NOT NULL DEFAULT ''",
+                "ALTER TABLE nodes ADD COLUMN canonical_clue TEXT NOT NULL DEFAULT ''",
+                "ALTER TABLE nodes ADD COLUMN repo TEXT NOT NULL DEFAULT ''",
+                "ALTER TABLE edges ADD COLUMN last_fired_session INTEGER",
+                "ALTER TABLE nodes ADD COLUMN encounter_count INTEGER NOT NULL DEFAULT 1",
+                "ALTER TABLE nodes ADD COLUMN source_commits TEXT NOT NULL DEFAULT '[]'",
+                "ALTER TABLE nodes ADD COLUMN question_bank TEXT NOT NULL DEFAULT '[]'",
+                "ALTER TABLE nodes ADD COLUMN repos TEXT NOT NULL DEFAULT '[]'",
+                "ALTER TABLE nodes ADD COLUMN discarded_at TEXT",
+            ] {
+                let _ = conn.execute(sql, []);
+            }
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS nodes_discarded ON nodes(discarded_at)",
+                [],
+            )?;
+            // Backfill invariant: repos[] ⊇ {repo}
+            conn.execute(
+                "UPDATE nodes SET repos = json_array(repo) WHERE repo != '' AND json_array_length(repos) = 0",
+                [],
+            )?;
+            conn.execute_batch("PRAGMA user_version = 1;")?;
+        }
         Ok(())
     }
 
@@ -411,6 +420,7 @@ impl Db {
         Ok(n > 0)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn add_or_update(
         &self,
         topic: &str,

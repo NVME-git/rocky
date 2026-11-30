@@ -125,5 +125,36 @@ impl Session {
         self.db.session_set("quiz_streak", &new_streak.to_string())?;
         Ok(new_streak)
     }
+}
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_session(budget: u32, gap: u32) -> (Session, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("g.db"), &dir.path().join("pkg")).unwrap();
+        (Session::new(db, budget, gap), dir)
+    }
+
+    #[test]
+    fn record_quiz_resets_stale_day_budget_before_incrementing() {
+        let (sess, _dir) = temp_session(5, 30);
+        // Simulate yesterday's exhausted budget
+        sess.db.session_set("budget_reset_date", "2020-01-01").unwrap();
+        sess.db.session_set("budget_used", "5").unwrap();
+
+        // Recording a manual quiz today should reset to 0 then increment to 1 (leaving 4)
+        sess.record_quiz().unwrap();
+        assert_eq!(sess.budget_remaining().unwrap(), 4);
+    }
+
+    #[test]
+    fn cooldown_active_and_rounds_minutes_up() {
+        let (sess, _dir) = temp_session(5, 30);
+        assert!(!sess.cool_down_active().unwrap());
+        sess.record_quiz().unwrap();
+        assert!(sess.cool_down_active().unwrap());
+        assert!(sess.minutes_until_ready().unwrap() >= 1);
+    }
 }

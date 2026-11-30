@@ -250,3 +250,19 @@ fn ensure_marker_gitignored() -> anyhow::Result<()> {
 pub fn ensure_gitignored() -> Result<()> {
     ensure_gitignore_entries(&[".rocky", ".rocky-wal", ".rocky-shm"])
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn queue_topic_deduplicates_by_topic_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = LocalLog { path: dir.path().join(".rocky") };
+        log.queue_topic("WAL Mode", "concept", "desc1", "ctx1").unwrap();
+        log.queue_topic("WAL Mode", "concept", "desc2", "ctx2").unwrap();
+        let items = log.get_queued_topics().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].0, "WAL Mode");
+    }
+}

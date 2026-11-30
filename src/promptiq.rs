@@ -356,13 +356,40 @@ pub fn current_iq() -> Result<PromptIqReport> {
         "SELECT heuristic_score, llm_score, prompt FROM prompts WHERE ts >= ? AND ts < ?"
     )?;
 
+    struct PromptRow {
+        heuristic_score: i64,
+        llm_score: Option<i64>,
+        source: String,
+        ts: String,
+        id: i64,
+        project_path: String,
+        prompt: String,
+        feedback: Option<String>,
+        evaluated_at: Option<String>,
+    }
+
     // Last-7 window. `is_real_prompt` filters out skill invocations and
     // harness-injected notification blocks so the IQ tracks user intent only.
-    let last7_all: Vec<(i64, Option<i64>, String, String, i64, String, String, Option<String>, Option<String>)> =
-        q.query_map(params![last7_start.clone()], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?))
-        })?.filter_map(|r| r.ok()).collect();
-    let last7: Vec<_> = last7_all.into_iter().filter(|r| is_real_prompt(&r.6)).collect();
+    let last7_all: Vec<PromptRow> = q
+        .query_map(params![last7_start.clone()], |r| {
+            Ok(PromptRow {
+                heuristic_score: r.get(0)?,
+                llm_score: r.get(1)?,
+                source: r.get(2)?,
+                ts: r.get(3)?,
+                id: r.get(4)?,
+                project_path: r.get(5)?,
+                prompt: r.get(6)?,
+                feedback: r.get(7)?,
+                evaluated_at: r.get(8)?,
+            })
+        })?
+        .filter_map(|r| r.ok())
+        .collect();
+    let last7: Vec<PromptRow> = last7_all
+        .into_iter()
+        .filter(|r| is_real_prompt(&r.prompt))
+        .collect();
 
     let prev: Vec<(i64, Option<i64>)> = prev_q
         .query_map(params![prev7_start, last7_start], |r| -> rusqlite::Result<(i64, Option<i64>, String)> {
@@ -376,7 +403,7 @@ pub fn current_iq() -> Result<PromptIqReport> {
     let current = if last7.is_empty() {
         0
     } else {
-        let sum: i64 = last7.iter().map(|(h, l, ..)| effective_score(*h, *l)).sum();
+        let sum: i64 = last7.iter().map(|r| effective_score(r.heuristic_score, r.llm_score)).sum();
         sum / last7.len() as i64
     };
     let previous = if prev.is_empty() {
@@ -389,9 +416,9 @@ pub fn current_iq() -> Result<PromptIqReport> {
     // Per-source breakdown over the last 7 days.
     use std::collections::HashMap;
     let mut by_src: HashMap<String, (i64, i64)> = HashMap::new();
-    for (h, l, src, ..) in &last7 {
-        let entry = by_src.entry(src.clone()).or_insert((0, 0));
-        entry.0 += effective_score(*h, *l);
+    for r in &last7 {
+        let entry = by_src.entry(r.source.clone()).or_insert((0, 0));
+        entry.0 += effective_score(r.heuristic_score, r.llm_score);
         entry.1 += 1;
     }
     let mut by_source: Vec<SourceBreakdown> = by_src
@@ -402,28 +429,40 @@ pub fn current_iq() -> Result<PromptIqReport> {
             count,
         })
         .collect();
-    by_source.sort_by(|a, b| b.count.cmp(&a.count));
+    by_source.sort_by_key(|b| std::cmp::Reverse(b.count));
 
     // Best/worst prompts in the last 7 days for surfacing.
-    let to_record = |r: &(i64, Option<i64>, String, String, i64, String, String, Option<String>, Option<String>)| -> PromptRecord {
+    let to_record = |r: &PromptRow| -> PromptRecord {
         PromptRecord {
-            id: r.4, ts: r.3.clone(), source: r.2.clone(), project_path: r.5.clone(),
-            prompt: r.6.clone(), heuristic_score: r.0, llm_score: r.1, feedback: r.7.clone(),
+            id: r.id,
+            ts: r.ts.clone(),
+            source: r.source.clone(),
+            project_path: r.project_path.clone(),
+            prompt: r.prompt.clone(),
+            heuristic_score: r.heuristic_score,
+            llm_score: r.llm_score,
+            feedback: r.feedback.clone(),
         }
     };
-    let recent_low = last7.iter().min_by_key(|r| effective_score(r.0, r.1)).map(to_record);
-    let recent_high = last7.iter().max_by_key(|r| effective_score(r.0, r.1)).map(to_record);
+    let recent_low = last7
+        .iter()
+        .min_by_key(|r| effective_score(r.heuristic_score, r.llm_score))
+        .map(to_record);
+    let recent_high = last7
+        .iter()
+        .max_by_key(|r| effective_score(r.heuristic_score, r.llm_score))
+        .map(to_record);
 
     // Most-recent slice for the dashboard tile. SELECT had no ORDER BY, so
     // sort descending by ts here and cap at 20.
-    let mut recent_sorted: Vec<&_> = last7.iter().collect();
-    recent_sorted.sort_by(|a, b| b.3.cmp(&a.3));
+    let mut recent_sorted: Vec<&PromptRow> = last7.iter().collect();
+    recent_sorted.sort_by(|a, b| b.ts.cmp(&a.ts));
     let recent: Vec<PromptRecord> = recent_sorted.into_iter().take(20).map(to_record).collect();
 
     // Most-recent rescore timestamp anywhere in the last-7 window.
     let last_rescored_at = last7
         .iter()
-        .filter_map(|r| r.8.clone())
+        .filter_map(|r| r.evaluated_at.clone())
         .max();
 
     Ok(PromptIqReport {
@@ -474,7 +513,7 @@ pub fn print_recent_human(n: usize) -> Result<()> {
         };
         let llm_marker = if p.llm_score.is_some() { "✓" } else { "·" };
         println!("    [{score:>3}] {llm_marker} {} — {}",
-            format!("{}", p.source).dimmed(),
+            p.source.as_str().dimmed(),
             trunc);
         if let Some(f) = &p.feedback {
             if !f.is_empty() {

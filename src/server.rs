@@ -1134,7 +1134,7 @@ fn due_for_review_list(db: &crate::db::Db, nodes: &[&crate::node::Node], limit: 
 
 fn recently_added_list(db: &crate::db::Db, nodes: &[&crate::node::Node], limit: usize) -> Vec<Value> {
     let mut by_date: Vec<&&crate::node::Node> = nodes.iter().collect();
-    by_date.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    by_date.sort_by_key(|a| std::cmp::Reverse(a.created_at));
     by_date.into_iter().take(limit).map(|n| {
         let (_, _, recall) = db.node_recall(n);
         json!({
