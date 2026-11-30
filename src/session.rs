@@ -1,6 +1,6 @@
 /// Session tracking — daily quiz budget and cool-down window.
 use anyhow::Result;
-use chrono::{Duration, Local};
+use chrono::{DateTime, Duration, Local, Utc};
 
 use crate::db::Db;
 
@@ -31,35 +31,60 @@ impl Session {
     }
 
     pub fn record_quiz(&self) -> Result<()> {
-        let used: u32 = self.db.session_get("budget_used")?
-            .unwrap_or_default()
-            .parse()
-            .unwrap_or(0);
+        let today = Local::now().date_naive().to_string();
+        let last_reset = self.db.session_get("budget_reset_date")?;
+        let used: u32 = if last_reset.as_deref() != Some(&today) {
+            self.db.session_set("budget_reset_date", &today)?;
+            0
+        } else {
+            self.db.session_get("budget_used")?
+                .unwrap_or_default()
+                .parse()
+                .unwrap_or(0)
+        };
         self.db.session_set("budget_used", &(used + 1).to_string())?;
-        self.db.session_set("last_quiz_at", &Local::now().naive_local().to_string())?;
+        // Store UTC RFC3339 so DST transitions never skew cooldown duration.
+        self.db.session_set("last_quiz_at", &Utc::now().to_rfc3339())?;
         self.db.increment_total_quizzes()?;
         Ok(())
     }
 
+    fn elapsed_since_last_quiz(&self) -> Result<Option<Duration>> {
+        let Some(last) = self.db.session_get("last_quiz_at")? else {
+            return Ok(None);
+        };
+        if let Ok(dt) = DateTime::parse_from_rfc3339(&last) {
+            return Ok(Some(Utc::now().signed_duration_since(dt.with_timezone(&Utc))));
+        }
+        // Legacy naive local format fallback
+        if let Ok(dt) = chrono::NaiveDateTime::parse_from_str(&last, "%Y-%m-%d %H:%M:%S%.f") {
+            return Ok(Some(Local::now().naive_local() - dt));
+        }
+        Ok(None)
+    }
+
     pub fn cool_down_active(&self) -> Result<bool> {
-        let last = self.db.session_get("last_quiz_at")?;
-        if let Some(last) = last {
-            if let Ok(dt) = chrono::NaiveDateTime::parse_from_str(&last, "%Y-%m-%d %H:%M:%S%.f") {
-                let elapsed = Local::now().naive_local() - dt;
-                return Ok(elapsed < Duration::minutes(self.min_gap_minutes as i64));
+        if let Some(elapsed) = self.elapsed_since_last_quiz()? {
+            if elapsed < Duration::zero() {
+                // Clock rolled back — don't permanently lock out quizzes.
+                return Ok(false);
             }
+            return Ok(elapsed < Duration::minutes(self.min_gap_minutes as i64));
         }
         Ok(false)
     }
 
     pub fn minutes_until_ready(&self) -> Result<i64> {
-        let last = self.db.session_get("last_quiz_at")?;
-        if let Some(last) = last {
-            if let Ok(dt) = chrono::NaiveDateTime::parse_from_str(&last, "%Y-%m-%d %H:%M:%S%.f") {
-                let elapsed = Local::now().naive_local() - dt;
-                let remaining = Duration::minutes(self.min_gap_minutes as i64) - elapsed;
-                return Ok(remaining.num_minutes().max(0));
+        if let Some(elapsed) = self.elapsed_since_last_quiz()? {
+            if elapsed < Duration::zero() {
+                return Ok(0);
             }
+            let remaining = Duration::minutes(self.min_gap_minutes as i64) - elapsed;
+            let secs = remaining.num_seconds();
+            if secs <= 0 {
+                return Ok(0);
+            }
+            return Ok((secs + 59) / 60);
         }
         Ok(0)
     }

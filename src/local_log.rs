@@ -97,10 +97,19 @@ impl LocalLog {
 
     pub fn queue_topic(&self, topic: &str, kind: &str, description: &str, context: &str) -> Result<()> {
         let conn = self.connect()?;
+        let exists: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM queued_topics WHERE topic = ?)",
+                params![topic],
+                |r| r.get(0),
+            )
+            .unwrap_or(false);
+        if exists {
+            return Ok(());
+        }
         let now = Local::now().naive_local().to_string();
-        // Upsert — don't duplicate if already queued
         conn.execute(
-            "INSERT OR IGNORE INTO queued_topics (topic, kind, description, context, queued_at)
+            "INSERT INTO queued_topics (topic, kind, description, context, queued_at)
              VALUES (?, ?, ?, ?, ?)",
             params![topic, kind, description, context, now],
         )?;
@@ -144,6 +153,26 @@ impl LocalLog {
 
 const PROMPT_MARKER: &str = ".rocky-project";
 
+/// Resolve the active `post-commit` hook path, supporting git worktrees,
+/// submodules, and `core.hooksPath`.
+pub fn git_post_commit_hook_path() -> PathBuf {
+    let root = repo_root();
+    if let Ok(out) = std::process::Command::new("git")
+        .args(["rev-parse", "--git-path", "hooks/post-commit"])
+        .current_dir(&root)
+        .output()
+    {
+        if out.status.success() {
+            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !s.is_empty() {
+                let p = PathBuf::from(&s);
+                return if p.is_absolute() { p } else { root.join(p) };
+            }
+        }
+    }
+    root.join(".git/hooks/post-commit")
+}
+
 /// Returns true if this project has opted in to Rocky prompt logging.
 /// Either via the git post-commit hook or via the lightweight `.rocky-project` marker.
 pub fn is_hook_installed() -> bool {
@@ -151,7 +180,7 @@ pub fn is_hook_installed() -> bool {
     if root.join(PROMPT_MARKER).exists() || Path::new(PROMPT_MARKER).exists() {
         return true;
     }
-    let hook = root.join(".git/hooks/post-commit");
+    let hook = git_post_commit_hook_path();
     if !hook.exists() {
         return false;
     }

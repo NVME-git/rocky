@@ -929,9 +929,9 @@ fn list_topics(db: &Db, since: Option<&str>) -> Result<()> {
         let cls = fsrs::classify(recall);
         let filled = (recall * 10.0) as usize;
         let bar = format!("{}{}", "█".repeat(filled), "░".repeat(10 - filled));
-        let topic_str = &node.topic[..node.topic.len().min(34)];
+        let topic_str = safe_prefix(&node.topic, 34);
         let domain_str = if node.domain.is_empty() { "—" } else { &node.domain };
-        let domain_str = &domain_str[..domain_str.len().min(13)];
+        let domain_str = safe_prefix(domain_str, 13);
         let stab_str = format!("{:.1}d", node.stability);
         let diff_str = format!("{:.2}", node.difficulty);
         let line = format!(
@@ -1205,7 +1205,7 @@ fn run_backfill(db: &Db, teacher: &Teacher, cfg: &Config, all_authors: bool, lim
             std::thread::sleep(std::time::Duration::from_millis(BACKFILL_COMMIT_DELAY_MS));
         }
 
-        let short = &sha[..7];
+        let short = safe_prefix(sha, 7);
         let cdate = commit_date(sha);
 
         let msg_out = Command::new("git")
@@ -1505,9 +1505,9 @@ fn show_edges(db: &Db, stats: bool) -> Result<()> {
             .map(|n| n.topic)
             .unwrap_or_else(|| e.target_id.clone());
 
-        let src_str = &src[..src.len().min(28)];
-        let tgt_str = &tgt[..tgt.len().min(28)];
-        let desc_str = &e.description[..e.description.len().min(48)];
+        let src_str = safe_prefix(&src, 28);
+        let tgt_str = safe_prefix(&tgt, 28);
+        let desc_str = safe_prefix(&e.description, 48);
 
         let kind_colored = match e.kind {
             EdgeKind::Implies       => e.kind.as_str().truecolor(6, 182, 212).to_string(),
@@ -1602,7 +1602,7 @@ fn run_task(db: &Db, teacher: &Teacher, session: &Session, p: &personality::Pers
             }
             "stale" => {
                 stale_count += 1;
-                let n = node.as_ref().unwrap();
+                let Some(n) = node.as_ref() else { continue };
                 let (_, _, r) = db.node_recall(n);
                 println!(
                     "{} {}",
@@ -1747,7 +1747,7 @@ fn run_socratic_loop(
                             let cutoff = chrono::Local::now().date_naive()
                                 - chrono::Duration::days(*n as i64);
                             edge.last_fired.as_deref().map(|s| {
-                                chrono::NaiveDate::parse_from_str(&s[..10.min(s.len())], "%Y-%m-%d")
+                                chrono::NaiveDate::parse_from_str(safe_prefix(s, 10), "%Y-%m-%d")
                                     .map(|d| d > cutoff)
                                     .unwrap_or(false)
                             }).unwrap_or(false)
@@ -1890,7 +1890,11 @@ fn run_socratic_loop(
             let mut confirm = String::new();
             io::stdin().read_line(&mut confirm)?;
             if confirm.trim().eq_ignore_ascii_case("y") {
+                let existing = db.get_node(topic).ok().flatten();
                 if db.delete_node_by_topic(topic).unwrap_or(false) {
+                    if let Some(n) = existing {
+                        obsidian::delete_node(&n.id, &n.domain, &db.pkg_dir);
+                    }
                     println!("{}", format!("   Deleted: {topic}").truecolor(226, 75, 74));
                 } else {
                     println!("{}", "   Topic not found in PKG (nothing deleted).".dimmed());
@@ -2454,10 +2458,17 @@ fn read_diff(git_ref: Option<&str>, staged: bool) -> Result<(String, String)> {
         }
     };
 
-    // Get diff
+    // Get diff (fall back to `git show` on single-commit repos where HEAD~1 doesn't exist)
     let diff_out = match git_ref {
         Some(r) => Command::new("git").args(["diff", r, "HEAD"]).output()?,
-        None => Command::new("git").args(["diff", "HEAD~1", "HEAD"]).output()?,
+        None => {
+            let out = Command::new("git").args(["diff", "HEAD~1", "HEAD"]).output()?;
+            if out.status.success() {
+                out
+            } else {
+                Command::new("git").args(["show", "--format=", "HEAD"]).output()?
+            }
+        }
     };
 
     let diff = String::from_utf8_lossy(&diff_out.stdout).to_string();
@@ -2466,6 +2477,14 @@ fn read_diff(git_ref: Option<&str>, staged: bool) -> Result<(String, String)> {
     }
 
     Ok((commit_msg, truncate_diff(&diff)))
+}
+
+/// Safe UTF-8 prefix slice of at most `max_chars` Unicode scalar values.
+fn safe_prefix(s: &str, max_chars: usize) -> &str {
+    match s.char_indices().nth(max_chars) {
+        Some((idx, _)) => &s[..idx],
+        None => s,
+    }
 }
 
 fn truncate_diff(diff: &str) -> String {
@@ -2561,7 +2580,7 @@ fn run_diff(
             }
             "stale" => {
                 stale_count += 1;
-                let n = node.as_ref().unwrap();
+                let Some(n) = node.as_ref() else { continue };
                 let (_, _, r) = db.node_recall(n);
                 println!(
                     "{} {}",
@@ -2772,7 +2791,8 @@ fn run_logs() -> Result<()> {
             } else {
                 println!("\n  {} prompt{} in the last 24h:\n", entries.len(), if entries.len() == 1 { "" } else { "s" });
                 for (prompt, logged_at) in &entries {
-                    let time = &logged_at[11..16]; // HH:MM
+                    let time: String = logged_at.chars().skip(11).take(5).collect();
+                    let time = if time.is_empty() { logged_at.as_str() } else { time.as_str() };
                     println!("  {} {}", time.dimmed(), prompt);
                 }
             }
@@ -2793,25 +2813,54 @@ fn rocky_bin_path() -> String {
 }
 
 
+const ROCKY_HOOK_START: &str = "# rocky-managed-start";
+const ROCKY_HOOK_END: &str = "# rocky-managed-end";
+
+fn shell_quote_path(p: &str) -> String {
+    if p.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '-' | '_' | ':')) {
+        p.to_string()
+    } else {
+        format!("'{}'", p.replace('\'', "'\\''"))
+    }
+}
+
 fn uninstall_git_hook() -> Result<(bool, String)> {
-    let root = local_log::repo_root();
-    let hook_path = root.join(".git/hooks/post-commit");
+    let hook_path = local_log::git_post_commit_hook_path();
     if !hook_path.exists() {
         return Ok((false, "no hook found".into()));
     }
     let content = std::fs::read_to_string(&hook_path)?;
-    if !content.contains("rocky") {
+    if !content.contains(ROCKY_HOOK_START) && !content.contains("rocky post-commit") && !content.contains("rocky diff") {
         return Ok((false, "hook not managed by Rocky".into()));
     }
-    let cleaned: String = content
-        .lines()
-        .filter(|l| !l.contains("rocky"))
-        .collect::<Vec<_>>()
-        .join("\n");
+
+    let mut out_lines = Vec::new();
+    let mut inside_block = false;
+    for line in content.lines() {
+        if line.trim() == ROCKY_HOOK_START {
+            inside_block = true;
+            continue;
+        }
+        if line.trim() == ROCKY_HOOK_END {
+            inside_block = false;
+            continue;
+        }
+        if inside_block {
+            continue;
+        }
+        // Legacy unmanaged single-line installs
+        let t = line.trim();
+        if t.ends_with("rocky post-commit") || t.ends_with("rocky diff") {
+            continue;
+        }
+        out_lines.push(line);
+    }
+
+    let cleaned = out_lines.join("\n");
     if cleaned.trim().is_empty() || cleaned.trim() == "#!/bin/sh" {
         std::fs::remove_file(&hook_path)?;
     } else {
-        std::fs::write(&hook_path, cleaned)?;
+        std::fs::write(&hook_path, format!("{cleaned}\n"))?;
     }
     Ok((true, "git post-commit hook removed".into()))
 }
@@ -3061,30 +3110,43 @@ fn install_git_hook() -> Result<(bool, String)> {
     if !root.join(".git").exists() {
         return Ok((false, "not a git repository".into()));
     }
-    let hook_path = root.join(".git/hooks/post-commit");
+    let hook_path = local_log::git_post_commit_hook_path();
     let bin = rocky_bin_path();
-    let cmd = format!("{bin} post-commit");
+    let quoted_bin = shell_quote_path(&bin);
+    let cmd = format!("{quoted_bin} post-commit");
+    let block = format!("{ROCKY_HOOK_START}\n{cmd}\n{ROCKY_HOOK_END}\n");
+
     if hook_path.exists() {
         let existing = std::fs::read_to_string(&hook_path)?;
-        if existing.contains("post-commit") {
+        if existing.contains(ROCKY_HOOK_START) || existing.contains("rocky post-commit") {
             return Ok((false, "queue-mode git hook already installed".into()));
         }
-        // Replace any prior `rocky diff` invocation with the full-path queue command
+        // Replace any prior `rocky diff` invocation with the managed queue block
         if existing.contains("rocky diff") || existing.contains(&format!("{bin} diff")) {
             let updated = existing
-                .replace(&format!("{bin} diff"), &cmd)
-                .replace("rocky diff", &cmd);
+                .replace(&format!("{bin} diff"), &format!("{ROCKY_HOOK_START}\n{cmd}\n{ROCKY_HOOK_END}"))
+                .replace("rocky diff", &format!("{ROCKY_HOOK_START}\n{cmd}\n{ROCKY_HOOK_END}"));
             std::fs::write(&hook_path, updated)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&hook_path, std::fs::Permissions::from_mode(0o755));
+            }
             local_log::ensure_gitignored()?;
             return Ok((true, "git hook upgraded from legacy `rocky diff` to queue mode".into()));
         }
-        let appended = format!("{existing}\n{cmd}\n");
+        let appended = format!("{}\n{block}", existing.trim_end());
         std::fs::write(&hook_path, appended)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&hook_path, std::fs::Permissions::from_mode(0o755));
+        }
     } else {
         if let Some(parent) = hook_path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        std::fs::write(&hook_path, format!("#!/bin/sh\n{cmd}\n"))?;
+        std::fs::write(&hook_path, format!("#!/bin/sh\n{block}"))?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -3572,6 +3634,9 @@ fn run_delete_topic(db: &Db, topic_query: &str) -> Result<()> {
     }
     let n = matches[0];
     let deleted = db.delete_node_by_topic(&n.topic)?;
+    if deleted {
+        obsidian::delete_node(&n.id, &n.domain, &db.pkg_dir);
+    }
     println!("{}", serde_json::to_string_pretty(&serde_json::json!({
         "topic": n.topic,
         "deleted": deleted,
@@ -3690,7 +3755,12 @@ fn run_feedback() -> Result<()> {
         .or_else(|_| std::env::var("VISUAL"))
         .unwrap_or_else(|_| "nano".into());
     println!("  Opening {} in {} …", path.display().to_string().dimmed(), editor.dimmed());
-    let status = std::process::Command::new(&editor).arg(&path).status()?;
+    let mut parts = editor.split_whitespace();
+    let bin = parts.next().unwrap_or("nano");
+    let status = std::process::Command::new(bin)
+        .args(parts)
+        .arg(&path)
+        .status()?;
     if !status.success() {
         eprintln!("  {} editor exited with non-zero status", "!".truecolor(239, 159, 39));
     } else {
@@ -3815,7 +3885,7 @@ fn run_classify(db: &Db, teacher: &Teacher) -> Result<()> {
             .collect();
         let results = teacher.classify_domains(&pairs)?;
         for (topic, domain) in &results {
-            let node_id = topic.to_lowercase().trim().replace(' ', "-");
+            let node_id = Db::node_id_static(topic);
             db.set_domain(&node_id, domain)?;
             println!("  {} {} → {}", "✓".truecolor(29, 158, 117), topic, domain.truecolor(6, 182, 212));
         }
@@ -3981,7 +4051,7 @@ fn load_or_create_project_summary(
         return std::fs::read_to_string(&summary_path).unwrap_or_default();
     }
 
-    let fingerprint = format!("{}:{}", readme.len(), &readme[..readme.len().min(100)]);
+    let fingerprint = format!("{}:{}", readme.len(), safe_prefix(&readme, 100));
     let cached_hash = std::fs::read_to_string(&hash_path).unwrap_or_default();
 
     if cached_hash.trim() == fingerprint.trim() {
@@ -4282,13 +4352,7 @@ fn run_dedupe(db: &Db, teacher: &Teacher, dry_run: bool, auto: bool) -> Result<(
                     let typed = name_line.trim();
                     if typed.is_empty() { suggested_name.clone() } else { typed.to_string() }
                 };
-                let final_desc = if final_name == suggested_name {
-                    suggested_desc.clone()
-                } else {
-                    // User typed their own name — keep the LLM description unless it mentions
-                    // either original topic name (would be misleading)
-                    suggested_desc.clone()
-                };
+                let final_desc = suggested_desc.clone();
 
                 if !dry_run {
                     let merged_bank = merge_question_banks(&a.question_bank, &b.question_bank);

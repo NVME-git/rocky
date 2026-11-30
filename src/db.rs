@@ -579,10 +579,15 @@ impl Db {
 
     pub fn search_nodes(&self, query: &str) -> Result<Vec<Node>> {
         let conn = self.connect()?;
-        let pattern = format!("%{}%", query.to_lowercase());
+        let escaped = query
+            .to_lowercase()
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_");
+        let pattern = format!("%{escaped}%");
         let mut stmt = conn.prepare(
             "SELECT * FROM nodes WHERE kind != 'domain' AND discarded_at IS NULL \
-             AND (LOWER(topic) LIKE ? OR LOWER(description) LIKE ?) ORDER BY topic",
+             AND (LOWER(topic) LIKE ? ESCAPE '\\' OR LOWER(description) LIKE ? ESCAPE '\\') ORDER BY topic",
         )?;
         let nodes = stmt
             .query_map(params![pattern, pattern], |row| Self::row_to_node(&conn, row))?
@@ -830,9 +835,8 @@ impl Db {
         let (most_connected_id, most_count) = counts
             .into_iter()
             .max_by_key(|(_, c)| *c)
-            .map(|(id, c)| (id, c))
             .unwrap_or(("", 0));
-        let topic = if let Ok(Some(node)) = self.get_node(most_connected_id) {
+        let topic = if let Ok(Some(node)) = self.get_node_by_id(most_connected_id) {
             node.topic
         } else {
             most_connected_id.to_string()
@@ -1562,8 +1566,15 @@ impl Db {
         source_agent: &str,
         raw_content: &str,
     ) -> Result<String> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static LESSON_SEQ: AtomicU64 = AtomicU64::new(0);
         let conn = self.connect()?;
-        let id = format!("lesson-{}", chrono::Utc::now().timestamp_millis());
+        let seq = LESSON_SEQ.fetch_add(1, Ordering::Relaxed);
+        let id = format!(
+            "lesson-{}-{}",
+            chrono::Utc::now().timestamp_millis(),
+            seq
+        );
         let now = chrono::Local::now().to_rfc3339();
         conn.execute(
             "INSERT INTO lessons

@@ -44,14 +44,16 @@ impl Stt for WhisperCppSubprocess {
         let out_stem = dir.path().join("audio");
         std::fs::write(&wav_path, wav_bytes).map_err(|e| anyhow!("write wav: {e}"))?;
 
-        let output = std::process::Command::new(&self.binary)
+        let mut child = std::process::Command::new(&self.binary)
             .arg("-m").arg(&model_path)
             .arg("-of").arg(&out_stem)
             .arg("-otxt")
             .arg("-nt")           // no timestamps in output
             .arg("-l").arg("en")
             .arg(&wav_path)
-            .output()
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
             .map_err(|e| {
                 if e.kind() == std::io::ErrorKind::NotFound {
                     anyhow!(
@@ -64,12 +66,31 @@ impl Stt for WhisperCppSubprocess {
                 }
             })?;
 
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        let status = loop {
+            match child.try_wait()? {
+                Some(s) => break s,
+                None => {
+                    if std::time::Instant::now() >= deadline {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        bail!("whisper-cli timed out after 120s");
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+            }
+        };
+
+        if !status.success() {
+            let mut stderr_buf = String::new();
+            if let Some(mut se) = child.stderr.take() {
+                use std::io::Read;
+                let _ = se.read_to_string(&mut stderr_buf);
+            }
             bail!(
                 "whisper-cli failed (exit {:?}): {}",
-                output.status.code(),
-                stderr.lines().last().unwrap_or("(no stderr)")
+                status.code(),
+                stderr_buf.lines().last().unwrap_or("(no stderr)")
             );
         }
 
@@ -174,17 +195,12 @@ pub fn record_until_enter() -> Result<Vec<u8>> {
     let recorder = std::thread::spawn(move || {
         let mut cmd = if cfg!(target_os = "macos") {
             let mut c = std::process::Command::new("rec");
-            c.args([
-                "-q", "-r", "16000", "-c", "1",
-                wav_path_bg.to_str().unwrap_or("audio.wav"),
-            ]);
+            c.args(["-q", "-r", "16000", "-c", "1"]).arg(&wav_path_bg);
             c
         } else {
             let mut c = std::process::Command::new("arecord");
-            c.args([
-                "-q", "-f", "S16_LE", "-r", "16000", "-c", "1",
-                wav_path_bg.to_str().unwrap_or("audio.wav"),
-            ]);
+            c.args(["-q", "-f", "S16_LE", "-r", "16000", "-c", "1"])
+                .arg(&wav_path_bg);
             c
         };
         let mut child = match cmd.stderr(std::process::Stdio::null()).spawn() {
@@ -195,6 +211,20 @@ pub fn record_until_enter() -> Result<Vec<u8>> {
             }
         };
         rx.recv().ok(); // block until stop signal
+        // Send SIGINT first on Unix so arecord/rec finalizes the RIFF/WAV header cleanly.
+        #[cfg(unix)]
+        {
+            let _ = std::process::Command::new("kill")
+                .args(["-INT", &child.id().to_string()])
+                .status();
+            let stop_deadline = std::time::Instant::now() + std::time::Duration::from_millis(800);
+            while std::time::Instant::now() < stop_deadline {
+                if let Ok(Some(_)) = child.try_wait() {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+        }
         child.kill().ok();
         child.wait().ok();
     });

@@ -1292,9 +1292,10 @@ async fn delete_bank_question(
     Json(req): Json<DeleteQuestionReq>,
 ) -> Result<Json<Value>, StatusCode> {
     let db = state.db.clone();
-    tokio::task::spawn_blocking(move || -> Result<()> {
-        let node = db.get_node_by_id(&req.node_id)?
-            .ok_or_else(|| anyhow::anyhow!("node not found"))?;
+    let found = tokio::task::spawn_blocking(move || -> Result<bool> {
+        let Some(node) = db.get_node_by_id(&req.node_id)? else {
+            return Ok(false);
+        };
         let mut bank = node.question_bank.clone();
         if req.q_idx < bank.len() {
             bank.remove(req.q_idx);
@@ -1304,11 +1305,14 @@ async fn delete_bank_question(
         if !reason.is_empty() {
             append_feedback_entry(&format!("[card-deleted] {reason}"))?;
         }
-        Ok(())
+        Ok(true)
     })
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if !found {
+        return Err(StatusCode::NOT_FOUND);
+    }
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -1325,18 +1329,19 @@ async fn generate_bank_questions(
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }
     let state2 = state.clone();
-    let added = tokio::task::spawn_blocking(move || -> Result<usize> {
+    let added = tokio::task::spawn_blocking(move || -> Result<Option<usize>> {
         let db = &state2.db;
         let teacher = state2.teacher.as_ref().unwrap();
-        let node = db.get_node_by_id(&req.node_id)?
-            .ok_or_else(|| anyhow::anyhow!("node not found"))?;
+        let Some(node) = db.get_node_by_id(&req.node_id)? else {
+            return Ok(None);
+        };
         // Build peer context from this node's edges so the new questions are
         // grounded in actual graph connections, not just isolated description.
         let mut peer_context = String::new();
         if let Ok(edges) = db.get_edges_for_node(&node.id) {
             for edge in edges.iter().take(8) {
                 let peer_id = if edge.source_id == node.id { &edge.target_id } else { &edge.source_id };
-                if let Ok(Some(peer)) = db.get_node(peer_id) {
+                if let Ok(Some(peer)) = db.get_node_by_id(peer_id) {
                     peer_context.push_str(&format!(
                         "- {} ({}): {}\n",
                         peer.topic, edge.kind.as_str(), peer.description
@@ -1352,20 +1357,26 @@ async fn generate_bank_questions(
             "",
             &diff_excerpt,
         )?;
-        if new_qs.is_empty() { return Ok(0); }
+        if new_qs.is_empty() { return Ok(Some(0)); }
         let mut bank = node.question_bank.clone();
-        let added = new_qs.len();
+        let mut added = 0usize;
         for q in new_qs {
             if !bank.iter().any(|b| b.question == q.question) {
                 bank.push(q);
+                added += 1;
             }
         }
-        db.set_question_bank(&node.topic, &bank)?;
-        Ok(added)
+        if added > 0 {
+            db.set_question_bank(&node.topic, &bank)?;
+        }
+        Ok(Some(added))
     })
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let Some(added) = added else {
+        return Err(StatusCode::NOT_FOUND);
+    };
     Ok(Json(json!({ "ok": true, "added": added })))
 }
 
@@ -1556,12 +1567,19 @@ async fn ingest_lesson(
 
     let state_clone = state.clone();
     let lesson_id_db = state_clone.db.clone();
-    let lesson_id = tokio::task::spawn_blocking(move || {
-        lesson_id_db.insert_lesson(&node_id, &source_url, &source_agent, &raw_json)
+    let lesson_id = tokio::task::spawn_blocking(move || -> Result<Option<String>> {
+        if lesson_id_db.get_node_by_id(&node_id)?.is_none() {
+            return Ok(None);
+        }
+        let id = lesson_id_db.insert_lesson(&node_id, &source_url, &source_agent, &raw_json)?;
+        Ok(Some(id))
     })
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let Some(lesson_id) = lesson_id else {
+        return Err(StatusCode::NOT_FOUND);
+    };
 
     // Run enrichment synchronously inside spawn_blocking. Local Ollama can
     // take 30-90s; the extension's content script awaits the response and
@@ -1686,12 +1704,16 @@ fn append_feedback_entry(line: &str) -> Result<()> {
 }
 
 async fn read_feedback() -> Result<String, StatusCode> {
-    let path = crate::config::feedback_path();
-    match std::fs::read_to_string(&path) {
-        Ok(s) => Ok(s),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
-        Err(_) => Err(StatusCode::INTERNAL_SERVER_ERROR),
-    }
+    tokio::task::spawn_blocking(|| {
+        let path = crate::config::feedback_path();
+        match std::fs::read_to_string(&path) {
+            Ok(s) => Ok(s),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+            Err(_) => Err(StatusCode::INTERNAL_SERVER_ERROR),
+        }
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
 }
 
 #[derive(Deserialize)]
@@ -1700,11 +1722,19 @@ struct WriteFeedbackReq {
 }
 
 async fn write_feedback(Json(req): Json<WriteFeedbackReq>) -> Result<Json<Value>, StatusCode> {
-    let path = crate::config::feedback_path();
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    }
-    std::fs::write(&path, req.content).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    tokio::task::spawn_blocking(move || -> Result<()> {
+        let path = crate::config::feedback_path();
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let tmp = path.with_extension("md.tmp");
+        std::fs::write(&tmp, req.content)?;
+        std::fs::rename(&tmp, &path)?;
+        Ok(())
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -1714,11 +1744,14 @@ struct AppendFeedbackReq {
 }
 
 async fn append_feedback(Json(req): Json<AppendFeedbackReq>) -> Result<Json<Value>, StatusCode> {
-    let text = req.text.trim();
+    let text = req.text.trim().to_string();
     if text.is_empty() {
         return Ok(Json(json!({ "ok": true, "skipped": true })));
     }
-    append_feedback_entry(text).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    tokio::task::spawn_blocking(move || append_feedback_entry(&text))
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(Json(json!({ "ok": true })))
 }
 

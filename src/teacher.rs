@@ -133,70 +133,119 @@ impl Teacher {
         match &self.provider {
             Provider::Claude { api_key, model, client } => {
                 let effective_model = model_override.unwrap_or(model);
-                let resp = client
-                    .post("https://api.anthropic.com/v1/messages")
-                    .header("x-api-key", api_key)
-                    .header("anthropic-version", "2023-06-01")
-                    .header("content-type", "application/json")
-                    .json(&json!({
-                        "model": effective_model,
-                        "max_tokens": max_tokens,
-                        "system": system,
-                        "messages": [{"role": "user", "content": user}]
-                    }))
-                    .send()?;
+                let payload = json!({
+                    "model": effective_model,
+                    "max_tokens": max_tokens,
+                    "system": system,
+                    "messages": [{"role": "user", "content": user}]
+                });
 
-                if !resp.status().is_success() {
+                let mut last_err: Option<anyhow::Error> = None;
+                for attempt in 0..3 {
+                    if attempt > 0 {
+                        std::thread::sleep(std::time::Duration::from_millis(500 * (1 << attempt)));
+                    }
+                    let resp = match client
+                        .post("https://api.anthropic.com/v1/messages")
+                        .header("x-api-key", api_key)
+                        .header("anthropic-version", "2023-06-01")
+                        .header("content-type", "application/json")
+                        .json(&payload)
+                        .send()
+                    {
+                        Ok(r) => r,
+                        Err(e) => {
+                            last_err = Some(anyhow!("Anthropic request failed: {e}"));
+                            continue;
+                        }
+                    };
+
                     let status = resp.status();
-                    let body = resp.text().unwrap_or_default();
-                    return Err(anyhow!("Anthropic API error {status}: {body}"));
-                }
+                    if !status.is_success() {
+                        let retry_after_secs = resp
+                            .headers()
+                            .get("retry-after")
+                            .and_then(|v| v.to_str().ok())
+                            .and_then(|s| s.trim().parse::<u64>().ok())
+                            .map(|s| s.min(30));
+                        let body = resp.text().unwrap_or_default();
+                        let transient = matches!(status.as_u16(), 429 | 500 | 502 | 503 | 529);
+                        if transient && attempt < 2 {
+                            if let Some(secs) = retry_after_secs {
+                                std::thread::sleep(std::time::Duration::from_secs(secs));
+                            }
+                            last_err = Some(anyhow!("Anthropic API error {status}: {body}"));
+                            continue;
+                        }
+                        return Err(anyhow!("Anthropic API error {status}: {body}"));
+                    }
 
-                let data: Value = resp.json()?;
-                Ok(data["content"][0]["text"]
-                    .as_str()
-                    .ok_or_else(|| anyhow!("no text in Anthropic response"))?
-                    .to_string())
+                    let data: Value = resp.json()?;
+                    return Ok(data["content"][0]["text"]
+                        .as_str()
+                        .ok_or_else(|| anyhow!("no text in Anthropic response"))?
+                        .to_string());
+                }
+                Err(last_err.unwrap_or_else(|| anyhow!("Anthropic request failed")))
             }
 
             Provider::Ollama { base_url, model, client } => {
                 let _ = model_override;
-                let prompt = format!("System: {system}\n\nUser: {user}");
-                // num_ctx: ensure the full prompt fits (default 2048 is too small for
-                // session-end which includes project context + existing topics + diff).
-                // num_predict: honour the caller's max_tokens to bound output length.
+                let num_ctx: u32 = std::env::var("ROCKY_OLLAMA_NUM_CTX")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(16384);
                 let payload = json!({
                     "model": model,
-                    "prompt": prompt,
+                    "messages": [
+                        {"role": "system", "content": system},
+                        {"role": "user", "content": user}
+                    ],
                     "stream": false,
                     "options": {
-                        "num_ctx": 8192,
+                        "num_ctx": num_ctx,
                         "num_predict": max_tokens
                     }
                 });
 
                 // Local Ollama can drop connections under sustained load (e.g. while
                 // generating several question banks back-to-back). Retry transport
-                // errors with backoff before bailing.
+                // and 5xx errors with backoff before bailing, but fail fast on 4xx.
                 let mut last_err: Option<anyhow::Error> = None;
                 for attempt in 0..3 {
                     if attempt > 0 {
                         std::thread::sleep(std::time::Duration::from_millis(500 * (1 << attempt)));
                     }
                     match client
-                        .post(format!("{base_url}/api/generate"))
+                        .post(format!("{base_url}/api/chat"))
                         .json(&payload)
                         .send()
                     {
                         Ok(resp) => {
+                            let status = resp.status();
+                            if !status.is_success() {
+                                let body = resp.text().unwrap_or_default();
+                                let detail = serde_json::from_str::<Value>(&body)
+                                    .ok()
+                                    .and_then(|v| v["error"].as_str().map(|s| s.to_string()))
+                                    .unwrap_or(body);
+                                if status.is_client_error() {
+                                    return Err(anyhow!("Ollama API error {status}: {detail}"));
+                                }
+                                last_err = Some(anyhow!("Ollama API error {status}: {detail}"));
+                                continue;
+                            }
                             let data: Value = match resp.json() {
                                 Ok(v) => v,
                                 Err(e) => { last_err = Some(anyhow!(e)); continue; }
                             };
-                            if let Some(s) = data["response"].as_str() {
+                            if let Some(s) = data["message"]["content"]
+                                .as_str()
+                                .or_else(|| data["response"].as_str())
+                            {
                                 return Ok(s.to_string());
                             }
-                            last_err = Some(anyhow!("no response field from Ollama"));
+                            last_err = Some(anyhow!("no message content from Ollama"));
                         }
                         Err(e) => { last_err = Some(anyhow!(e)); }
                     }
@@ -424,7 +473,15 @@ Return ONLY valid JSON:
     /// Summarise a README into 2-3 sentences for use as project context.
     pub fn summarize_readme(&self, readme: &str) -> Result<String> {
         let system = "Summarise this software project's README in 2-3 sentences covering: what it does, its main technologies/stack, and its primary purpose. Be specific and technical. Return only the summary, no preamble.";
-        let excerpt = if readme.len() > 4000 { &readme[..4000] } else { readme };
+        let excerpt = if readme.len() > 4000 {
+            let mut end = 4000;
+            while end > 0 && !readme.is_char_boundary(end) {
+                end -= 1;
+            }
+            &readme[..end]
+        } else {
+            readme
+        };
         self.ask(system, excerpt)
     }
 
@@ -827,7 +884,15 @@ Rules:
             "Topic A: {a}\nDescription A: {desc_a}\n\nTopic B: {b}\nDescription B: {desc_b}\n\nSame concept?"
         );
         let raw = self.ask(system, &user)?;
-        Ok(raw.contains("\"duplicate\": true") || raw.contains("\"duplicate\":true"))
+        let cleaned = strip_code_fence(&raw);
+        #[derive(Deserialize)]
+        struct DupResp {
+            duplicate: bool,
+        }
+        if let Ok(parsed) = serde_json::from_str::<DupResp>(cleaned) {
+            return Ok(parsed.duplicate);
+        }
+        Ok(false)
     }
 }
 
@@ -836,8 +901,12 @@ fn strip_code_fence(s: &str) -> &str {
     // Find the first ``` fence anywhere in the response (handles preamble text).
     if let Some(fence_start) = s.find("```") {
         let after = &s[fence_start + 3..];
-        let after = after.strip_prefix("json").unwrap_or(after);
-        let after = after.trim_start_matches('\n');
+        let after = if after.len() >= 4 && after[..4].eq_ignore_ascii_case("json") {
+            &after[4..]
+        } else {
+            after
+        };
+        let after = after.trim_start_matches(['\r', '\n']);
         if let Some(end) = after.rfind("```") {
             return after[..end].trim();
         }
@@ -845,4 +914,16 @@ fn strip_code_fence(s: &str) -> &str {
     }
     // No fence — return as-is and let the caller try to parse it.
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strip_code_fence_handles_case_and_crlf() {
+        assert_eq!(strip_code_fence("```JSON\r\n{\"a\":1}\r\n```"), "{\"a\":1}");
+        assert_eq!(strip_code_fence("Here:\n```json\n[1,2]\n```"), "[1,2]");
+        assert_eq!(strip_code_fence("{\"ok\":true}"), "{\"ok\":true}");
+    }
 }

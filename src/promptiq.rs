@@ -158,38 +158,38 @@ pub fn heuristic_score(text: &str) -> Option<HeuristicScore> {
     if frameworks_hit >= 1 { specificity += 4; }
     specificity = specificity.min(30);
 
-    // Context (max 20): length above threshold + state-reference cues.
+    // Context (max 25): length above threshold + state-reference cues.
     let mut context: i64 = 0;
-    if char_count >= 60 { context += 6; }
-    if char_count >= 200 { context += 6; }
+    if char_count >= 60 { context += 7; }
+    if char_count >= 200 { context += 8; }
     let context_cues = ["currently", "right now", "today", "the current", "as of", "because", "since",
                         "the existing", "in production", "in our", "the system", "the app", "in main"]
         .iter().filter(|k| lower.contains(*k)).count();
-    if context_cues >= 1 { context += 4; }
-    if context_cues >= 2 { context += 4; }
-    context = context.min(20);
+    if context_cues >= 1 { context += 5; }
+    if context_cues >= 2 { context += 5; }
+    context = context.min(25);
 
-    // Actionability (max 20): imperative verbs, explicit deliverables.
+    // Actionability (max 25): imperative verbs, explicit deliverables.
     let mut actionability: i64 = 0;
     let verbs = ["add", "remove", "delete", "fix", "refactor", "implement", "build", "create",
                  "update", "modify", "rename", "extract", "inline", "move", "split",
                  "wire", "expose", "document", "test", "ensure", "make sure", "convert", "migrate"];
     let verb_hits = verbs.iter().filter(|v| lower.contains(*v)).count();
-    if verb_hits >= 1 { actionability += 8; }
-    if verb_hits >= 2 { actionability += 4; }
+    if verb_hits >= 1 { actionability += 10; }
+    if verb_hits >= 2 { actionability += 5; }
     let deliverable_cues = ["should", "must", "needs to", "expected to", "so that", "in order to", "such that"];
     let deliv_hits = deliverable_cues.iter().filter(|k| lower.contains(*k)).count();
-    if deliv_hits >= 1 { actionability += 8; }
-    actionability = actionability.min(20);
+    if deliv_hits >= 1 { actionability += 10; }
+    actionability = actionability.min(25);
 
-    // Verification (max 15): tests, edge cases, error handling, acceptance criteria.
+    // Verification (max 20): tests, edge cases, error handling, acceptance criteria.
     let mut verification: i64 = 0;
     let verify_cues = ["test", "edge case", "error path", "error handling", "exception",
                        "acceptance criteria", "coverage", "regression", "validate", "assert"];
     let v_hits = verify_cues.iter().filter(|k| lower.contains(*k)).count();
-    if v_hits >= 1 { verification += 8; }
-    if v_hits >= 2 { verification += 7; }
-    verification = verification.min(15);
+    if v_hits >= 1 { verification += 10; }
+    if v_hits >= 2 { verification += 10; }
+    verification = verification.min(20);
 
     // Anti-patterns (penalty up to -20): vague phrasing without follow-up.
     let mut penalty: i64 = 0;
@@ -252,9 +252,10 @@ pub fn log_prompt(text: &str, source: &str, project_path: &str) -> Result<i64> {
 pub fn set_llm_score(id: i64, score: i64, feedback: Option<&str>) -> Result<()> {
     let conn = connect()?;
     let now = Local::now().naive_local().to_string();
+    let clamped = score.clamp(0, 100);
     conn.execute(
         "UPDATE prompts SET llm_score = ?, feedback = ?, evaluated_at = ? WHERE id = ?",
-        params![score, feedback.unwrap_or(""), now, id],
+        params![clamped, feedback.unwrap_or(""), now, id],
     )?;
     Ok(())
 }
@@ -323,13 +324,11 @@ pub struct PromptIqReport {
 fn is_real_prompt(text: &str) -> bool {
     let t = text.trim();
     if t.is_empty() { return false; }
-    // Single-line slash-command invocations: `/rocky-checkpoint`, `/loop`, etc.
-    if t.starts_with('/') && !t.contains('\n') { return false; }
     // Entire prompt is a harness-injected notification block.
     if t.starts_with("<task-notification>") && t.ends_with("</task-notification>") {
         return false;
     }
-    true
+    !is_conversational_or_command_noise(t)
 }
 
 #[derive(Debug, Serialize)]

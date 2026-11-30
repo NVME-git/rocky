@@ -20,31 +20,44 @@ pub const KNOWN_RECALL: f64 = 0.60;
 pub const STALE_RECALL: f64 = 0.30;
 
 pub fn retrievability(stability: f64, last_reviewed: chrono::NaiveDate) -> f64 {
+    if !stability.is_finite() || stability <= 0.0 {
+        return 0.0;
+    }
     let today = Local::now().date_naive();
     let elapsed = (today - last_reviewed).num_days();
     if elapsed <= 0 {
         return 1.0;
     }
     let r = (1.0 + elapsed as f64 / (9.0 * stability)).powi(-1);
-    (r * 10000.0).round() / 10000.0
+    ((r * 10000.0).round() / 10000.0).clamp(0.0, 1.0)
 }
 
 /// Mean of the last N review scores (most-recent-first weighting kept simple).
 /// Returns 0.5 when there is no review history — neutral, mid-urgency.
 pub fn mastery(recent_scores: &[f64]) -> f64 {
-    if recent_scores.is_empty() {
+    let valid: Vec<f64> = recent_scores
+        .iter()
+        .rev()
+        .take(3)
+        .copied()
+        .filter(|s| s.is_finite())
+        .map(|s| s.clamp(0.0, 1.0))
+        .collect();
+    if valid.is_empty() {
         return 0.5;
     }
-    let n = recent_scores.len().min(3);
-    let sum: f64 = recent_scores.iter().rev().take(n).sum();
-    let m = sum / n as f64;
-    (m * 10000.0).round() / 10000.0
+    let sum: f64 = valid.iter().sum();
+    let m = sum / valid.len() as f64;
+    ((m * 10000.0).round() / 10000.0).clamp(0.0, 1.0)
 }
 
 /// Effective recall combining time decay (retrievability) with score history (mastery).
 /// Multiplicative — one wrong recent answer dominates a high freshness number.
 pub fn recall_now(retrievability: f64, mastery: f64) -> f64 {
-    let r = (retrievability * mastery * 10000.0).round() / 10000.0;
+    if !retrievability.is_finite() || !mastery.is_finite() {
+        return 0.0;
+    }
+    let r = (retrievability.clamp(0.0, 1.0) * mastery.clamp(0.0, 1.0) * 10000.0).round() / 10000.0;
     r.clamp(0.0, 1.0)
 }
 
@@ -70,18 +83,25 @@ pub fn initial_stability(kind: &Kind) -> f64 {
 /// Returns (new_stability, new_difficulty) after a review.
 /// score: 0.0 (skipped/failed) → 1.0 (perfect)
 pub fn update_after_review(stability: f64, difficulty: f64, r: f64, score: f64) -> (f64, f64) {
+    let stability = if stability.is_finite() && stability > 0.0 { stability } else { 1.0 };
+    let difficulty = if difficulty.is_finite() { difficulty.clamp(0.1, 0.9) } else { 0.5 };
+    let r = if r.is_finite() { r.clamp(0.0, 1.0) } else { 0.5 };
+    let score = if score.is_finite() { score.clamp(0.0, 1.0) } else { 0.0 };
+
     if score >= 0.65 {
         let gain = 1.0 + (1.0 - r) * 2.0 * (1.0 - difficulty);
-        let new_s = (stability * gain * 100.0).round() / 100.0;
+        let new_s = ((stability * gain).min(3650.0) * 100.0).round() / 100.0;
         let new_d = ((difficulty - score * 0.05).max(0.1) * 1000.0).round() / 1000.0;
         (new_s, new_d)
     } else if score >= 0.4 {
         let gain = 1.0 + (1.0 - r) * 0.5 * (1.0 - difficulty);
-        let new_s = (stability * gain * 100.0).round() / 100.0;
+        let new_s = ((stability * gain).min(3650.0) * 100.0).round() / 100.0;
         let new_d = ((difficulty + (1.0 - score) * 0.05).min(0.9) * 1000.0).round() / 1000.0;
         (new_s, new_d)
     } else {
-        let new_s = ((stability * 0.3).max(1.0) * 100.0).round() / 100.0;
+        // Never increase stability on a failed review, even if initial stability was < 1.0.
+        let floor = stability.min(1.0);
+        let new_s = ((stability * 0.3).max(floor) * 100.0).round() / 100.0;
         let new_d = ((difficulty + 0.1).min(0.9) * 1000.0).round() / 1000.0;
         (new_s, new_d)
     }
