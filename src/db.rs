@@ -197,9 +197,19 @@ impl Db {
     pub fn open(path: &Path, pkg_dir: &Path) -> Result<Self> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+            }
         }
         let db = Self { path: path.to_path_buf(), pkg_dir: pkg_dir.to_path_buf() };
         db.init()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&db.path, std::fs::Permissions::from_mode(0o600));
+        }
         Ok(db)
     }
 
@@ -597,43 +607,105 @@ impl Db {
         Ok(())
     }
 
-    /// Merge `delete_id` into `keep_id`: copies contexts + reviews, reroutes edges,
-    /// then deletes the duplicate node (FK cascade cleans up remaining refs).
+    /// Merge `delete_id` into `keep_id`: copies contexts, reviews, lessons, and
+    /// metadata (question_bank, source_commits, repos, counts), reroutes edges,
+    /// then deletes the duplicate node — all atomically in a single transaction.
     pub fn merge_nodes(&self, keep_id: &str, delete_id: &str) -> Result<()> {
-        let conn = self.connect()?;
+        use rusqlite::OptionalExtension;
+        if keep_id == delete_id {
+            return Ok(());
+        }
+        let mut conn = self.connect()?;
+        let tx = conn.transaction()?;
+
+        // Merge JSON arrays & counts from delete_id into keep_id
+        let keep_meta: Option<(i64, i64, String, String, String)> = tx
+            .query_row(
+                "SELECT encounter_count, review_count, source_commits, question_bank, repos FROM nodes WHERE id = ?",
+                params![keep_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .optional()?;
+        let del_meta: Option<(i64, i64, String, String, String)> = tx
+            .query_row(
+                "SELECT encounter_count, review_count, source_commits, question_bank, repos FROM nodes WHERE id = ?",
+                params![delete_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .optional()?;
+
+        if let (Some((k_enc, k_rev, k_commits, k_bank, k_repos)), Some((d_enc, d_rev, d_commits, d_bank, d_repos))) = (keep_meta, del_meta) {
+            let mut commits: Vec<String> = serde_json::from_str(&k_commits).unwrap_or_default();
+            for c in serde_json::from_str::<Vec<String>>(&d_commits).unwrap_or_default() {
+                if !commits.contains(&c) {
+                    commits.push(c);
+                }
+            }
+            let mut repos: Vec<String> = serde_json::from_str(&k_repos).unwrap_or_default();
+            for r in serde_json::from_str::<Vec<String>>(&d_repos).unwrap_or_default() {
+                if !repos.contains(&r) {
+                    repos.push(r);
+                }
+            }
+            let mut bank: Vec<QuestionBankItem> = serde_json::from_str(&k_bank).unwrap_or_default();
+            for q in serde_json::from_str::<Vec<QuestionBankItem>>(&d_bank).unwrap_or_default() {
+                let norm = q.question.trim().to_lowercase();
+                if !bank.iter().any(|b| b.question.trim().to_lowercase() == norm) {
+                    bank.push(q);
+                }
+            }
+            tx.execute(
+                "UPDATE nodes SET encounter_count = ?, review_count = ?, source_commits = ?, question_bank = ?, repos = ? WHERE id = ?",
+                params![
+                    k_enc + d_enc,
+                    k_rev + d_rev,
+                    serde_json::to_string(&commits).unwrap_or_else(|_| "[]".into()),
+                    serde_json::to_string(&bank).unwrap_or_else(|_| "[]".into()),
+                    serde_json::to_string(&repos).unwrap_or_else(|_| "[]".into()),
+                    keep_id,
+                ],
+            )?;
+        }
 
         // Copy contexts (deduped by PRIMARY KEY(node_id, context))
-        conn.execute(
+        tx.execute(
             "INSERT OR IGNORE INTO contexts (node_id, context, added_at)
              SELECT ?, context, added_at FROM contexts WHERE node_id = ?",
             params![keep_id, delete_id],
         )?;
 
         // Copy reviews (auto-increment id, no unique constraint)
-        conn.execute(
+        tx.execute(
             "INSERT INTO reviews (node_id, reviewed_at, question, answer, feedback, score)
              SELECT ?, reviewed_at, question, answer, feedback, score
              FROM reviews WHERE node_id = ?",
             params![keep_id, delete_id],
         )?;
 
+        // Reassign captured study lessons so ON DELETE CASCADE does not destroy them
+        tx.execute(
+            "UPDATE lessons SET node_id = ? WHERE node_id = ?",
+            params![keep_id, delete_id],
+        )?;
+
         // Reroute edges: avoid creating self-loops on keep_id
-        conn.execute(
+        tx.execute(
             "UPDATE edges SET source_id = ? WHERE source_id = ? AND target_id != ?",
             params![keep_id, delete_id, keep_id],
         )?;
-        conn.execute(
+        tx.execute(
             "UPDATE edges SET target_id = ? WHERE target_id = ? AND source_id != ?",
             params![keep_id, delete_id, keep_id],
         )?;
         // Remove any self-loops created on keep_id
-        conn.execute(
+        tx.execute(
             "DELETE FROM edges WHERE source_id = ? AND target_id = ?",
             params![keep_id, keep_id],
         )?;
 
         // Delete node — FK CASCADE cleans up remaining contexts, reviews, edges
-        conn.execute("DELETE FROM nodes WHERE id = ?", params![delete_id])?;
+        tx.execute("DELETE FROM nodes WHERE id = ?", params![delete_id])?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -822,32 +894,102 @@ impl Db {
     // ── JSON backup / restore ─────────────────────────────────────────────────
 
     pub fn export_pkg_json(&self, path: &std::path::Path) -> Result<()> {
-        let nodes = self.all_nodes()?;
-        let edges = self.get_all_edges()?;
-        let conn = self.connect()?;
+        let mut conn = self.connect()?;
+        // Snapshot all tables consistently on a single connection/transaction.
+        let tx = conn.transaction()?;
+
+        // Include ALL nodes (active + soft-deleted) so recycle-bin items and
+        // their foreign-keyed reviews/lessons restore losslessly without FK errors.
+        let nodes: Vec<Node> = {
+            let mut stmt = tx.prepare("SELECT * FROM nodes ORDER BY topic ASC")?;
+            let rows = stmt.query_map([], |r| Self::row_to_node(&tx, r))?;
+            rows.collect::<std::result::Result<Vec<_>, _>>()?
+        };
+
+        let edges: Vec<Edge> = {
+            let mut stmt = tx.prepare("SELECT * FROM edges ORDER BY created_at DESC")?;
+            let rows = stmt.query_map([], |r| {
+                let kind_str: String = r.get("kind")?;
+                Ok(Edge {
+                    id: r.get("id")?,
+                    source_id: r.get("source_id")?,
+                    target_id: r.get("target_id")?,
+                    kind: EdgeKind::from_str(&kind_str),
+                    description: r.get("description")?,
+                    strength: r.get("strength")?,
+                    created_at: r.get("created_at")?,
+                    last_fired: r.get("last_fired")?,
+                    last_fired_session: r.get("last_fired_session").unwrap_or(None),
+                })
+            })?;
+            rows.collect::<std::result::Result<Vec<_>, _>>()?
+        };
 
         let mut state_map = std::collections::HashMap::new();
-        let mut stmt = conn.prepare("SELECT key, value FROM session_state")?;
-        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
-        for row in rows.flatten() { state_map.insert(row.0, row.1); }
-
-        let mut reviews_out = Vec::new();
-        let mut rev_stmt = conn.prepare(
-            "SELECT node_id, reviewed_at, question, answer, feedback, score FROM reviews ORDER BY id ASC"
-        )?;
-        let rev_rows = rev_stmt.query_map([], |r| {
-            Ok(ReviewExport {
-                node_id: r.get(0)?,
-                reviewed_at: r.get(1)?,
-                question: r.get(2)?,
-                answer: r.get(3)?,
-                feedback: r.get(4)?,
-                score: r.get(5)?,
-            })
-        })?;
-        for r in rev_rows.flatten() {
-            reviews_out.push(r);
+        {
+            let mut stmt = tx.prepare("SELECT key, value FROM session_state")?;
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            for row in rows {
+                let (k, v) = row?;
+                state_map.insert(k, v);
+            }
         }
+
+        let reviews_out: Vec<ReviewExport> = {
+            let mut rev_stmt = tx.prepare(
+                "SELECT node_id, reviewed_at, question, answer, feedback, score FROM reviews ORDER BY id ASC",
+            )?;
+            let rev_rows = rev_stmt.query_map([], |r| {
+                Ok(ReviewExport {
+                    node_id: r.get(0)?,
+                    reviewed_at: r.get(1)?,
+                    question: r.get(2)?,
+                    answer: r.get(3)?,
+                    feedback: r.get(4)?,
+                    score: r.get(5)?,
+                })
+            })?;
+            rev_rows.collect::<std::result::Result<Vec<_>, _>>()?
+        };
+
+        let lessons_out: Vec<LessonExport> = {
+            let mut stmt = tx.prepare(
+                "SELECT id, node_id, source_url, source_agent, raw_content, enriched_at,
+                        enrichment_summary, added_questions, enrichment_error, created_at
+                 FROM lessons ORDER BY created_at ASC",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok(LessonExport {
+                    id: r.get(0)?,
+                    node_id: r.get(1)?,
+                    source_url: r.get(2)?,
+                    source_agent: r.get(3)?,
+                    raw_content: r.get(4)?,
+                    enriched_at: r.get(5)?,
+                    enrichment_summary: r.get(6)?,
+                    added_questions: r.get(7)?,
+                    enrichment_error: r.get(8)?,
+                    created_at: r.get(9)?,
+                })
+            })?;
+            rows.collect::<std::result::Result<Vec<_>, _>>()?
+        };
+
+        let iq_snapshots_out: Vec<IqSnapshotExport> = {
+            let mut stmt = tx.prepare(
+                "SELECT date, rocky_iq, prompt_iq FROM iq_snapshots ORDER BY date ASC",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok(IqSnapshotExport {
+                    date: r.get(0)?,
+                    rocky_iq: r.get(1)?,
+                    prompt_iq: r.get(2)?,
+                })
+            })?;
+            rows.collect::<std::result::Result<Vec<_>, _>>()?
+        };
+
+        drop(tx);
 
         let export = PkgExport {
             version: 2,
@@ -856,10 +998,18 @@ impl Db {
             nodes: nodes.iter().map(NodeExport::from_node).collect(),
             edges: edges.iter().map(EdgeExport::from_edge).collect(),
             reviews: reviews_out,
+            lessons: lessons_out,
+            iq_snapshots: iq_snapshots_out,
         };
 
-        if let Some(parent) = path.parent() { std::fs::create_dir_all(parent)?; }
-        std::fs::write(path, serde_json::to_string_pretty(&export)?)?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let payload = serde_json::to_string_pretty(&export)?;
+        // Atomic write via sibling temp file + rename so crashes never truncate pkg.json
+        let tmp_path = path.with_extension("json.tmp");
+        std::fs::write(&tmp_path, payload)?;
+        std::fs::rename(&tmp_path, path)?;
         Ok(())
     }
 
@@ -871,10 +1021,12 @@ impl Db {
         let tx = conn.transaction()?;
 
         tx.execute_batch(
-            "DELETE FROM reviews; DELETE FROM edges; DELETE FROM contexts; DELETE FROM nodes; DELETE FROM session_state;",
+            "DELETE FROM lessons; DELETE FROM reviews; DELETE FROM edges; DELETE FROM contexts; DELETE FROM nodes; DELETE FROM session_state; DELETE FROM iq_snapshots;",
         )?;
 
+        let mut node_ids = std::collections::HashSet::with_capacity(export.nodes.len());
         for n in &export.nodes {
+            node_ids.insert(n.id.as_str());
             let source_commits_json = serde_json::to_string(&n.source_commits).unwrap_or_else(|_| "[]".into());
             let question_bank_json = serde_json::to_string(&n.question_bank).unwrap_or_else(|_| "[]".into());
             let repos_json = if n.repos.is_empty() && !n.repo.is_empty() {
@@ -910,6 +1062,9 @@ impl Db {
         }
 
         for e in &export.edges {
+            if !node_ids.contains(e.source_id.as_str()) || !node_ids.contains(e.target_id.as_str()) {
+                continue;
+            }
             tx.execute(
                 "INSERT OR IGNORE INTO edges
                  (id, source_id, target_id, kind, description, strength, created_at, last_fired, last_fired_session)
@@ -922,10 +1077,38 @@ impl Db {
         }
 
         for r in &export.reviews {
+            // Guard against older exports that omitted soft-deleted nodes while including their reviews
+            if !node_ids.contains(r.node_id.as_str()) {
+                continue;
+            }
             tx.execute(
                 "INSERT INTO reviews (node_id, reviewed_at, question, answer, feedback, score)
                  VALUES (?1,?2,?3,?4,?5,?6)",
                 params![r.node_id, r.reviewed_at, r.question, r.answer, r.feedback, r.score],
+            )?;
+        }
+
+        for l in &export.lessons {
+            if !node_ids.contains(l.node_id.as_str()) {
+                continue;
+            }
+            tx.execute(
+                "INSERT OR REPLACE INTO lessons (
+                     id, node_id, source_url, source_agent, raw_content, enriched_at,
+                     enrichment_summary, added_questions, enrichment_error, created_at
+                 ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+                params![
+                    l.id, l.node_id, l.source_url, l.source_agent, l.raw_content,
+                    l.enriched_at, l.enrichment_summary, l.added_questions,
+                    l.enrichment_error, l.created_at
+                ],
+            )?;
+        }
+
+        for snap in &export.iq_snapshots {
+            tx.execute(
+                "INSERT OR REPLACE INTO iq_snapshots (date, rocky_iq, prompt_iq) VALUES (?1,?2,?3)",
+                params![snap.date, snap.rocky_iq, snap.prompt_iq],
             )?;
         }
 
@@ -1561,6 +1744,39 @@ pub struct PkgExport {
     pub edges: Vec<EdgeExport>,
     #[serde(default)]
     pub reviews: Vec<ReviewExport>,
+    #[serde(default)]
+    pub lessons: Vec<LessonExport>,
+    #[serde(default)]
+    pub iq_snapshots: Vec<IqSnapshotExport>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct LessonExport {
+    pub id: String,
+    pub node_id: String,
+    #[serde(default)]
+    pub source_url: String,
+    #[serde(default)]
+    pub source_agent: String,
+    #[serde(default)]
+    pub raw_content: String,
+    #[serde(default)]
+    pub enriched_at: Option<String>,
+    #[serde(default)]
+    pub enrichment_summary: String,
+    #[serde(default)]
+    pub added_questions: i64,
+    #[serde(default)]
+    pub enrichment_error: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct IqSnapshotExport {
+    pub date: String,
+    pub rocky_iq: i64,
+    #[serde(default)]
+    pub prompt_iq: Option<i64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1980,5 +2196,48 @@ mod tests {
         let remaining = db.peek_pending_diffs(proj).unwrap();
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].commit_sha, "sha3");
+    }
+
+    #[test]
+    fn pkg_json_round_trip_handles_discarded_nodes_and_lessons() {
+        let (db, dir) = open_temp_db();
+        db.add_or_update("Active Topic", 0.7, &Kind::Concept, "Systems", "Active", "ctx", None, "r1", None).unwrap();
+        db.add_or_update("Discarded Topic", 0.6, &Kind::Concept, "Systems", "Old", "ctx", None, "r1", None).unwrap();
+        db.record_quiz_review_full("discarded-topic", 0.8, "Q", "A", "Good").unwrap();
+        db.discard_node("discarded-topic").unwrap();
+        db.insert_lesson("active-topic", "https://example.com/chat", "claude", "raw transcript").unwrap();
+
+        let json_path = dir.path().join("pkg_with_discarded.json");
+        db.export_pkg_json(&json_path).unwrap();
+
+        let (db2, _dir2) = open_temp_db();
+        let count = db2.import_pkg_json(&json_path).unwrap();
+        assert_eq!(count, 2);
+        assert_eq!(db2.all_nodes().unwrap().len(), 1);
+        assert_eq!(db2.discarded_nodes().unwrap().len(), 1);
+        assert_eq!(db2.get_reviews("discarded-topic").unwrap().len(), 1);
+        assert_eq!(db2.lessons_for_node("active-topic").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn merge_nodes_preserves_lessons_and_question_bank() {
+        let (db, _dir) = open_temp_db();
+        db.add_or_update("Keep Topic", 0.7, &Kind::Concept, "Systems", "Keep", "ctx1", None, "r1", None).unwrap();
+        db.add_or_update("Dup Topic", 0.6, &Kind::Concept, "Systems", "Dup", "ctx2", None, "r2", None).unwrap();
+        db.append_question("dup-topic", QuestionBankItem {
+            question: "Q from dup?".into(),
+            answer: "A from dup".into(),
+            clue: "".into(),
+            asked_count: 1,
+        }).unwrap();
+        db.insert_lesson("dup-topic", "", "chatgpt", "lesson body").unwrap();
+
+        db.merge_nodes("keep-topic", "dup-topic").unwrap();
+
+        assert!(db.get_node_by_id("dup-topic").unwrap().is_none());
+        let kept = db.get_node_by_id("keep-topic").unwrap().unwrap();
+        assert_eq!(kept.question_bank.len(), 1);
+        assert_eq!(kept.question_bank[0].question, "Q from dup?");
+        assert_eq!(db.lessons_for_node("keep-topic").unwrap().len(), 1);
     }
 }

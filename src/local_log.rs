@@ -69,6 +69,11 @@ impl LocalLog {
 
     fn connect(&self) -> Result<Connection> {
         let conn = Connection::open(&self.path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o600));
+        }
         conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;")?;
         conn.execute_batch(SCHEMA)?;
         Ok(conn)
@@ -179,33 +184,40 @@ pub fn uninstall_prompt_marker() -> anyhow::Result<(bool, String)> {
     Ok((true, "prompt logging disabled for this project".into()))
 }
 
-fn ensure_marker_gitignored() -> anyhow::Result<()> {
+fn ensure_gitignore_entries(entries: &[&str]) -> Result<()> {
     let gitignore = repo_root().join(".gitignore");
-    if gitignore.exists() {
-        let content = std::fs::read_to_string(&gitignore)?;
-        if content.lines().any(|l| l.trim() == PROMPT_MARKER) {
-            return Ok(());
-        }
-        let updated = format!("{}\n{PROMPT_MARKER}\n", content.trim_end());
-        std::fs::write(&gitignore, updated)?;
+    let existing = if gitignore.exists() {
+        std::fs::read_to_string(&gitignore)?
     } else {
-        std::fs::write(&gitignore, format!("{PROMPT_MARKER}\n"))?;
+        String::new()
+    };
+    let mut missing: Vec<&str> = Vec::new();
+    for entry in entries {
+        if !existing.lines().any(|l| l.trim() == *entry) {
+            missing.push(entry);
+        }
     }
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let mut updated = existing.trim_end().to_string();
+    for entry in missing {
+        if !updated.is_empty() {
+            updated.push('\n');
+        }
+        updated.push_str(entry);
+    }
+    updated.push('\n');
+    std::fs::write(&gitignore, updated)?;
     Ok(())
 }
 
-/// Ensures `.rocky` is listed in `.gitignore`. Creates `.gitignore` if absent.
+fn ensure_marker_gitignored() -> anyhow::Result<()> {
+    ensure_gitignore_entries(&[PROMPT_MARKER])
+}
+
+/// Ensures `.rocky` and its SQLite WAL/SHM sidecars are listed in `.gitignore`.
+/// Creates `.gitignore` if absent.
 pub fn ensure_gitignored() -> Result<()> {
-    let gitignore = repo_root().join(".gitignore");
-    if gitignore.exists() {
-        let content = std::fs::read_to_string(&gitignore)?;
-        if content.lines().any(|l| l.trim() == ".rocky") {
-            return Ok(());
-        }
-        let updated = format!("{}\n.rocky\n", content.trim_end());
-        std::fs::write(&gitignore, updated)?;
-    } else {
-        std::fs::write(&gitignore, ".rocky\n")?;
-    }
-    Ok(())
+    ensure_gitignore_entries(&[".rocky", ".rocky-wal", ".rocky-shm"])
 }

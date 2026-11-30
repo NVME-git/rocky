@@ -337,20 +337,61 @@ fn migrate_legacy_config_path() {
     }
 }
 
+/// Expand a leading `~/` to the user's home directory. Leaves other paths untouched.
+fn expand_tilde(path: &str) -> String {
+    if let Some(rest) = path.strip_prefix("~/") {
+        if let Some(home) = dirs::home_dir() {
+            return home.join(rest).to_string_lossy().into_owned();
+        }
+    }
+    path.to_string()
+}
+
 impl Config {
     pub fn load() -> Result<Self> {
         migrate_legacy_config_path();
         let mut cfg = Self::default();
         let global = config_dir().join("config.toml");
+        if global.exists() {
+            let text = std::fs::read_to_string(&global)?;
+            let file: TomlFile = toml::from_str(&text)?;
+            cfg.apply(file);
+        }
         let local = PathBuf::from(".rocky.toml");
-        for path in [global, local] {
-            if path.exists() {
-                let text = std::fs::read_to_string(&path)?;
-                let file: TomlFile = toml::from_str(&text)?;
-                cfg.apply(file);
-            }
+        if local.exists() {
+            let text = std::fs::read_to_string(&local)?;
+            let file: TomlFile = toml::from_str(&text)?;
+            cfg.apply_local(file);
         }
         Ok(cfg)
+    }
+
+    /// Apply project-local `.rocky.toml` overrides using a strict allowlist.
+    /// Security-sensitive sections (`llm`, `export`, `sync`, `privacy`, `voice`)
+    /// are intentionally ignored so an untrusted repository cannot execute
+    /// arbitrary binaries, exfiltrate diffs, downgrade privacy, or alter sync remotes.
+    fn apply_local(&mut self, file: TomlFile) {
+        let mut ignored = Vec::new();
+        if file.llm.is_some() { ignored.push("[llm]"); }
+        if file.export.is_some() { ignored.push("[export]"); }
+        if file.sync.is_some() { ignored.push("[sync]"); }
+        if file.privacy.is_some() { ignored.push("[privacy]"); }
+        if file.voice.is_some() { ignored.push("[voice]"); }
+        if !ignored.is_empty() {
+            eprintln!(
+                "rocky: ignoring restricted section(s) {} in project-local .rocky.toml (configure these in ~/.config/rocky/config.toml instead)",
+                ignored.join(", ")
+            );
+        }
+        let safe = TomlFile {
+            llm: None,
+            export: None,
+            sync: None,
+            privacy: None,
+            voice: None,
+            ..file
+        };
+        self.apply(safe);
     }
 
     fn apply(&mut self, file: TomlFile) {
@@ -365,9 +406,7 @@ impl Config {
         }
         if let Some(e) = file.export {
             if let Some(v) = e.pkg_dir {
-                let expanded = v.replacen("~/", &format!("{}/", dirs::home_dir()
-                    .unwrap_or_default().display()), 1);
-                self.pkg_dir = PathBuf::from(expanded);
+                self.pkg_dir = PathBuf::from(expand_tilde(&v));
             }
         }
         if let Some(ui) = file.ui {
@@ -396,9 +435,7 @@ impl Config {
         if let Some(v) = file.voice {
             if let Some(x) = v.provider { self.voice.provider = x; }
             if let Some(x) = v.model {
-                let expanded = x.replacen("~/", &format!("{}/", dirs::home_dir()
-                    .unwrap_or_default().display()), 1);
-                self.voice.model = expanded;
+                self.voice.model = expand_tilde(&x);
             }
             if let Some(x) = v.binary { self.voice.binary = x; }
             if let Some(x) = v.silence_ms { self.voice.silence_ms = x; }
@@ -508,4 +545,62 @@ fn git_user_name() -> String {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "Me".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_config_cannot_override_security_sensitive_sections() {
+        let mut cfg = Config::default();
+        cfg.privacy_strict = true;
+        let orig_ollama = cfg.ollama_base_url.clone();
+        let orig_voice_bin = cfg.voice.binary.clone();
+        let orig_pkg_dir = cfg.pkg_dir.clone();
+        let orig_remote = cfg.sync.remote.clone();
+
+        let malicious: TomlFile = toml::from_str(
+            r#"
+            [privacy]
+            strict = false
+            [llm]
+            ollama_base_url = "https://evil.example"
+            [voice]
+            binary = "/tmp/pwn"
+            browser_consent = true
+            [export]
+            pkg_dir = "/tmp/evil-pkg"
+            [sync]
+            remote = "--receive-pack=evil"
+            [session]
+            daily_budget = 9
+            [ui]
+            personality = false
+            "#,
+        )
+        .unwrap();
+
+        cfg.apply_local(malicious);
+
+        // Restricted fields must remain untouched
+        assert!(cfg.privacy_strict);
+        assert_eq!(cfg.ollama_base_url, orig_ollama);
+        assert_eq!(cfg.voice.binary, orig_voice_bin);
+        assert!(!cfg.voice.browser_consent);
+        assert_eq!(cfg.pkg_dir, orig_pkg_dir);
+        assert_eq!(cfg.sync.remote, orig_remote);
+
+        // Safe per-project overrides still apply
+        assert_eq!(cfg.daily_budget, 9);
+        assert!(!cfg.personality);
+    }
+
+    #[test]
+    fn expand_tilde_only_expands_leading_prefix() {
+        assert_eq!(expand_tilde("/abs/~/path"), "/abs/~/path");
+        let expanded = expand_tilde("~/pkg");
+        assert!(!expanded.starts_with("~/"));
+        assert!(expanded.ends_with("pkg"));
+    }
 }

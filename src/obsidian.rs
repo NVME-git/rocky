@@ -17,13 +17,56 @@ use crate::db::{Db, Edge};
 use crate::fsrs;
 use crate::node::Node;
 
-// ── File path helpers ─────────────────────────────────────────────────────────
+// ── File path & YAML helpers ──────────────────────────────────────────────────
+
+/// Sanitize a single path segment (domain folder or node filename stem) so it
+/// cannot traverse directories or contain illegal filesystem characters.
+fn safe_path_segment(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for c in raw.trim().chars() {
+        if c == '/' || c == '\\' || c.is_control() || matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+            out.push('-');
+        } else {
+            out.push(c);
+        }
+    }
+    // Collapse any `..` segments and trim leading/trailing dots/hyphens
+    while out.contains("..") {
+        out = out.replace("..", "-");
+    }
+    let trimmed = out.trim_matches(|c| c == '.' || c == '-' || c == ' ');
+    if trimmed.is_empty() {
+        "untitled".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Quote a scalar string safely for YAML frontmatter (double-quoted with escapes).
+fn yaml_quote(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => {}
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
 
 fn node_path(node: &Node, pkg_dir: &Path) -> PathBuf {
+    let file_name = format!("{}.md", safe_path_segment(&node.id));
     if node.domain.is_empty() {
-        pkg_dir.join(format!("{}.md", node.id))
+        pkg_dir.join(file_name)
     } else {
-        pkg_dir.join(&node.domain).join(format!("{}.md", node.id))
+        pkg_dir.join(safe_path_segment(&node.domain)).join(file_name)
     }
 }
 
@@ -57,7 +100,8 @@ fn write_node_inner(node: &Node, pkg_dir: &Path, edges: &[&Edge], mastery: f64) 
 
     // If the node was previously written at a different location (e.g. root
     // before domain was assigned), remove the stale file.
-    let root_path = pkg_dir.join(format!("{}.md", node.id));
+    let safe_id = safe_path_segment(&node.id);
+    let root_path = pkg_dir.join(format!("{safe_id}.md"));
     if root_path != path && root_path.exists() {
         std::fs::remove_file(&root_path).ok();
     }
@@ -71,13 +115,13 @@ fn write_node_inner(node: &Node, pkg_dir: &Path, edges: &[&Edge], mastery: f64) 
     let domain_tag = if node.domain.is_empty() {
         String::new()
     } else {
-        format!("\nrocky_domain: {}", node.domain)
+        format!("\nrocky_domain: {}", yaml_quote(&node.domain))
     };
 
     let repo_tag = if node.repo.is_empty() {
         String::new()
     } else {
-        format!("\nrocky_repo: {}", node.repo)
+        format!("\nrocky_repo: {}", yaml_quote(&node.repo))
     };
 
     let kind_tag = node.kind.as_str();
@@ -85,18 +129,18 @@ fn write_node_inner(node: &Node, pkg_dir: &Path, edges: &[&Edge], mastery: f64) 
     let domain_folder_tag = if node.domain.is_empty() {
         String::new()
     } else {
-        format!(", rocky/domain/{}", node.domain.to_lowercase())
+        format!(", rocky/domain/{}", safe_path_segment(&node.domain).to_lowercase())
     };
 
     let repo_folder_tag = if node.repo.is_empty() {
         String::new()
     } else {
-        format!(", rocky/repo/{}", node.repo.to_lowercase().replace(' ', "-"))
+        format!(", rocky/repo/{}", safe_path_segment(&node.repo).to_lowercase().replace(' ', "-"))
     };
 
     let frontmatter = format!(
         "---\nrocky_id: {}\nrocky_kind: {kind_tag}{domain_tag}{repo_tag}\nrocky_status: {status}\nrocky_difficulty: {:.3}\nrocky_stability: {:.2}\nrocky_retrievability: {:.4}\nrocky_mastery: {:.4}\nrocky_recall: {:.4}\nrocky_last_reviewed: {}\nrocky_last_encountered: {}\nrocky_review_count: {}\nrocky_days_since_review: {}\ntags: [rocky/node, rocky/kind/{kind_tag}, rocky/status/{status}{domain_folder_tag}{repo_folder_tag}]\n---\n",
-        node.id,
+        yaml_quote(&node.id),
         node.difficulty,
         node.stability,
         r,
@@ -159,11 +203,17 @@ fn write_node_inner(node: &Node, pkg_dir: &Path, edges: &[&Edge], mastery: f64) 
 // ── Delete a node's PKG file ─────────────────────────────────────────────────
 
 pub fn delete_node(node_id: &str, domain: &str, pkg_dir: &Path) {
+    let safe_id = safe_path_segment(node_id);
     // Try both domain subfolder and root (covers migration edge cases)
     if !domain.is_empty() {
-        std::fs::remove_file(pkg_dir.join(domain).join(format!("{node_id}.md"))).ok();
+        std::fs::remove_file(
+            pkg_dir
+                .join(safe_path_segment(domain))
+                .join(format!("{safe_id}.md")),
+        )
+        .ok();
     }
-    std::fs::remove_file(pkg_dir.join(format!("{node_id}.md"))).ok();
+    std::fs::remove_file(pkg_dir.join(format!("{safe_id}.md"))).ok();
 }
 
 // ── Export all nodes ──────────────────────────────────────────────────────────
@@ -435,3 +485,22 @@ for (const repo of repos.sort()) {
 }
 ```
 "#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn safe_path_segment_prevents_traversal() {
+        assert_eq!(safe_path_segment("../../etc/passwd"), "etc-passwd");
+        assert_eq!(safe_path_segment("CI/CD"), "CI-CD");
+        assert_eq!(safe_path_segment("..."), "untitled");
+        assert_eq!(safe_path_segment("Systems"), "Systems");
+    }
+
+    #[test]
+    fn yaml_quote_escapes_special_chars() {
+        assert_eq!(yaml_quote("foo: bar"), "\"foo: bar\"");
+        assert_eq!(yaml_quote("a\"b\\c\nd"), "\"a\\\"b\\\\c\\nd\"");
+    }
+}

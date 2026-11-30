@@ -1238,14 +1238,14 @@ function renderProjects() {
     const domainEntries = Object.entries(domains).sort((a,b)=>b[1]-a[1]);
     const totalD = domainEntries.reduce((s,[,v])=>s+v,0)||1;
     const domainBarHTML = domainEntries.map(([d,v])=>
-      `<div class="seg" style="width:${v/totalD*100}%;background:${DOMAIN_COLORS[d]||'#607d8b'}" title="${d}: ${v}"></div>`
+      `<div class="seg" style="width:${v/totalD*100}%;background:${DOMAIN_COLORS[d]||'#607d8b'}" title="${escapeHtml(d)}: ${v}"></div>`
     ).join('');
     card.innerHTML = `
       <div class="card-header">
-        <span class="card-name" title="${repo}">${repo}</span>
-        <button class="card-quiz-btn" onclick="quizProject('${repo}')">Quiz ▶</button>
+        <span class="card-name" title="${escapeHtml(repo)}">${escapeHtml(repo)}</span>
+        <button class="card-quiz-btn">Quiz ▶</button>
       </div>
-      ${summary ? `<div class="card-summary" title="${summary}">${summary}</div>` : ''}
+      ${summary ? `<div class="card-summary" title="${escapeHtml(summary)}">${escapeHtml(summary)}</div>` : ''}
       <div class="card-stats">
         <span class="stat"><b>${topicCount}</b> topics</span>
         <span class="stat"><b style="color:#1d9e75">${health.known}</b> known</span>
@@ -1257,6 +1257,8 @@ function renderProjects() {
         <div class="card-health-bar"><div class="card-health-fill" style="width:${healthPct}%"></div></div>
         <span>${healthPct}%</span>
       </div>`;
+    const quizBtn = card.querySelector('.card-quiz-btn');
+    if (quizBtn) quizBtn.addEventListener('click', (e) => { e.stopPropagation(); quizProject(repo); });
     grid.appendChild(card);
   }
   if (typeof d3 !== 'undefined') {
@@ -1571,7 +1573,8 @@ function renderDomainMix() {
 // tooltip helpers
 function showTip(ev, text) {
   const tip = document.getElementById('tooltip');
-  tip.innerHTML = text.replace(/\n/g,'<br>');
+  tip.style.whiteSpace = 'pre-line';
+  tip.textContent = String(text == null ? '' : text);
   tip.style.display = 'block';
   moveTip(ev);
 }
@@ -1671,6 +1674,16 @@ function escapeHtml(s) {
   return String(s == null ? '' : s)
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+function safeHttpUrl(raw) {
+  if (!raw || typeof raw !== 'string') return null;
+  try {
+    const u = new URL(raw);
+    return (u.protocol === 'http:' || u.protocol === 'https:') ? u.href : null;
+  } catch (_) {
+    return null;
+  }
 }
 
 // Generic SVG-element helper used by the IQ sparklines (and previously the
@@ -2832,13 +2845,13 @@ function openDetailPanel(n) {
   const reviews = (n.reviews||[]).slice(-3).reverse();
   const revHTML = reviews.map(rv=>`
     <div style="border-top:1px solid #1e2340;margin-top:6px;padding-top:6px">
-      <span style="color:#555e7a;font-size:10px">${rv.date}</span>
-      <span style="margin-left:8px;font-size:10px;color:${rv.score>=.8?'#1d9e75':rv.score>=.5?'#e6a817':'#e74c3c'}">${scoreLabel(rv.score)}</span>
+      <span style="color:#555e7a;font-size:10px">${escapeHtml(rv.date)}</span>
+      <span style="margin-left:8px;font-size:10px;color:${rv.score>=.8?'#1d9e75':rv.score>=.5?'#e6a817':'#e74c3c'}">${escapeHtml(scoreLabel(rv.score))}</span>
     </div>`).join('');
 
   const projectsLine = (n.repos && n.repos.length > 1)
-    ? `<p class="panel-label">Projects</p><p class="panel-value" style="font-size:11px">${n.repos.join(', ')}</p>`
-    : `<p class="panel-label">Project</p><p class="panel-value">${n.repo||'—'}</p>`;
+    ? `<p class="panel-label">Projects</p><p class="panel-value" style="font-size:11px">${escapeHtml(n.repos.join(', '))}</p>`
+    : `<p class="panel-label">Project</p><p class="panel-value">${escapeHtml(n.repo||'—')}</p>`;
 
   // Connections — every edge incident to this topic, hiding user/domain
   // spokes. Each row warps the camera to the neighbour and reopens the
@@ -2867,7 +2880,7 @@ function openDetailPanel(n) {
            const arrow = c.dir === 'out' ? '→' : '←';
            const kind = (c.edge.kind || '').replace(/_/g, ' ');
            const desc = c.edge.description ? `<span class="conn-desc">${escapeHtml(c.edge.description)}</span>` : '';
-           return `<button class="conn-row" onclick="warpFromPanel('${escapeHtml(c.other.id)}')" title="Warp to ${escapeHtml(c.other.topic)}">
+           return `<button class="conn-row" data-action="warp-node" data-node-id="${escapeHtml(c.other.id)}" title="Warp to ${escapeHtml(c.other.topic)}">
              <span class="conn-kind k-${escapeHtml(c.edge.kind)}">${escapeHtml(kind)}</span>
              <span class="conn-arrow">${arrow}</span>
              <span class="conn-topic">${escapeHtml(c.other.topic)}</span>
@@ -2925,10 +2938,10 @@ function openDetailPanel(n) {
     ? `<div class="panel-grace-pill" title="Newly extracted topic (&lt; 48h old, 0 reviews). Quizzable now, but excluded from Rocky IQ decay until your first review or 48h elapse.">⏳ 48h grace period · excluded from Rocky IQ decay until first review</div>`
     : '';
   document.getElementById('detail-content').innerHTML = `
-    <p class="panel-h">${n.topic}</p>
-    <p class="panel-label">Domain</p><p class="panel-value" style="color:${DOMAIN_COLORS[n.domain]||'#8892a4'}">${n.domain||'—'}</p>
+    <p class="panel-h">${escapeHtml(n.topic)}</p>
+    <p class="panel-label">Domain</p><p class="panel-value" style="color:${DOMAIN_COLORS[n.domain]||'#8892a4'}">${escapeHtml(n.domain||'—')}</p>
     ${projectsLine}
-    ${n.description?`<p class="panel-label">Description</p><p class="panel-value" style="color:#8892a4;font-size:11px">${n.description}</p>`:''}
+    ${n.description?`<p class="panel-label">Description</p><p class="panel-value" style="color:#8892a4;font-size:11px">${escapeHtml(n.description)}</p>`:''}
     <p class="panel-label">Recall (R × M)</p>
     <p class="panel-value" style="color:${rColor}">${rPct}% <span style="font-size:10px;color:#555e7a">· R ${Math.round((n.retrievability||0)*100)}% · M ${Math.round((n.mastery||0)*100)}%</span></p>
     <div class="r-bar"><div class="r-fill" style="width:${rPct}%;background:${rColor}"></div></div>
@@ -2940,7 +2953,7 @@ function openDetailPanel(n) {
     ${connHTML}
     ${bankHTML}
     <div class="lessons-section" id="lessons-section-${cssId(n.id)}" data-node-id="${escapeHtml(n.id)}"></div>
-    <button class="panel-quiz-btn" onclick="startQuizNodes(['${n.id}'])">Quiz me on this topic</button>
+    <button class="panel-quiz-btn" data-action="quiz-node" data-node-id="${escapeHtml(n.id)}">Quiz me on this topic</button>
     <button class="panel-discard-btn" data-id="${escapeHtml(n.id)}" data-topic="${escapeHtml(n.topic)}" onclick="panelDiscardClick(this)" title="Move this topic to the Recycle Bin">🗑 Discard topic</button>`;
   document.getElementById('detail-panel').classList.add('open');
   loadLessonsForTopic(n.id);
@@ -3099,8 +3112,9 @@ function renderLessonRow(l) {
     : '<em>(empty)</em>';
   // Source-link line — when scraped from a chat the URL points to the
   // conversation tab; surfacing it lets the user reopen the dialogue.
-  const linkLine = l.source_url
-    ? `<a href="${escapeHtml(l.source_url)}" target="_blank" rel="noopener" style="color:#7c9ef3;font-size:10px">source ↗</a>`
+  const safeUrl = safeHttpUrl(l.source_url);
+  const linkLine = safeUrl
+    ? `<a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer" style="color:#7c9ef3;font-size:10px">source ↗</a>`
     : '';
   return `<div class="lesson-row" data-state="${state}">
     <div class="lesson-meta">
@@ -3120,16 +3134,19 @@ function lessonToggle(btn) {
   btn.textContent = open ? 'hide conversation' : 'show conversation';
 }
 
-// Delegated handler — keeps the lesson rows / capture surface free of
-// inline `onclick=` attributes so they pass CSP on strict hosts.
+// Delegated handler — keeps rows / buttons free of inline `onclick=` string interpolation.
 document.addEventListener('click', (ev) => {
-  const t = ev.target;
+  const raw = ev.target;
+  if (!(raw instanceof HTMLElement)) return;
+  const t = raw.closest('[data-action]');
   if (!(t instanceof HTMLElement)) return;
   switch (t.dataset.action) {
     case 'lesson-toggle':  lessonToggle(t); break;
     case 'capture-open':   captureOpen(t); break;
     case 'capture-cancel': captureCancel(t); break;
     case 'capture-save':   captureSave(t); break;
+    case 'warp-node':      if (t.dataset.nodeId) warpFromPanel(t.dataset.nodeId); break;
+    case 'quiz-node':      if (t.dataset.nodeId) startQuizNodes([t.dataset.nodeId]); break;
   }
 });
 
@@ -3806,7 +3823,7 @@ function showQuizQuestion() {
        <button class="qm-nav-btn" id="qm-next-nav" onclick="quizNavNext()" title="${current === total - 1 ? 'Finish' : 'Skip to next question'}">→</button>`
     : '';
   document.getElementById('qm-meta').innerHTML =
-    `<span>${q.domain||'Topic'}</span><span>${current+1} / ${total}</span>` + navHTML;
+    `<span>${escapeHtml(q.domain||'Topic')}</span><span>${current+1} / ${total}</span>` + navHTML;
   document.getElementById('qm-question').textContent = q.question;
   document.getElementById('qm-clue').textContent = q.clue||'';
   document.getElementById('qm-clue').classList.remove('visible');

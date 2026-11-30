@@ -3,15 +3,15 @@ use std::sync::Arc;
 use anyhow::Result;
 use axum::{
     Router,
-    extract::{Query, State},
-    http::StatusCode,
-    response::Html,
+    extract::{DefaultBodyLimit, Query, Request, State},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    middleware::{self, Next},
+    response::{Html, IntoResponse, Redirect, Response},
     routing::{get, post},
     Json,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use tower_http::cors::CorsLayer;
 use colored::Colorize;
 
 use crate::config::Config;
@@ -21,12 +21,163 @@ use crate::promptiq;
 use crate::teacher::Teacher;
 use crate::voice;
 
-// ── state ────────────────────────────────────────────────────────────────────
+// ── state & auth ─────────────────────────────────────────────────────────────
 
 pub struct AppState {
     pub db: Db,
     pub teacher: Option<Teacher>,
     pub config: Config,
+    pub auth_token: String,
+    pub loopback_only: bool,
+}
+
+const AUTH_COOKIE_NAME: &str = "rocky_token";
+const MAX_AUDIO_UPLOAD_BYTES: usize = 25 * 1024 * 1024;
+
+/// Generate a 32-hex-char (128-bit) random token from OS entropy.
+fn generate_auth_token() -> String {
+    let mut bytes = [0u8; 16];
+    let mut filled = false;
+    #[cfg(unix)]
+    {
+        use std::io::Read;
+        if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
+            if f.read_exact(&mut bytes).is_ok() {
+                filled = true;
+            }
+        }
+    }
+    if !filled {
+        // Portable fallback using OS-seeded RandomState (BCryptGenRandom / getrandom)
+        use std::collections::hash_map::RandomState;
+        use std::hash::{BuildHasher, Hasher};
+        for chunk in bytes.chunks_mut(8) {
+            let mut h = RandomState::new().build_hasher();
+            h.write_u64(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos() as u64)
+                    .unwrap_or(0),
+            );
+            let v = h.finish().to_le_bytes();
+            chunk.copy_from_slice(&v[..chunk.len()]);
+        }
+    }
+    let mut hex = String::with_capacity(32);
+    for b in bytes {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    hex
+}
+
+fn constant_time_eq(a: &str, b: &str) -> bool {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    if ab.len() != bb.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in ab.iter().zip(bb.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn extract_cookie_token(headers: &HeaderMap) -> Option<&str> {
+    let raw = headers.get(header::COOKIE)?.to_str().ok()?;
+    for part in raw.split(';') {
+        let trimmed = part.trim();
+        if let Some(val) = trimmed.strip_prefix(&format!("{AUTH_COOKIE_NAME}=")) {
+            return Some(val.trim());
+        }
+    }
+    None
+}
+
+fn has_valid_api_token(headers: &HeaderMap, expected: &str) -> bool {
+    if let Some(tok) = extract_cookie_token(headers) {
+        if constant_time_eq(tok, expected) {
+            return true;
+        }
+    }
+    if let Some(auth) = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()) {
+        if let Some(bearer) = auth.strip_prefix("Bearer ").or_else(|| auth.strip_prefix("bearer ")) {
+            if constant_time_eq(bearer.trim(), expected) {
+                return true;
+            }
+        }
+    }
+    if let Some(tok) = headers.get("x-rocky-token").and_then(|v| v.to_str().ok()) {
+        if constant_time_eq(tok.trim(), expected) {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_allowed_loopback_host(host: &str) -> bool {
+    let host_no_port = if let Some(rest) = host.strip_prefix('[') {
+        rest.split(']').next().unwrap_or("")
+    } else {
+        host.split(':').next().unwrap_or("")
+    };
+    matches!(host_no_port, "127.0.0.1" | "localhost" | "::1")
+}
+
+fn origin_matches_host(origin: &str, host: &str) -> bool {
+    let stripped = origin
+        .strip_prefix("http://")
+        .or_else(|| origin.strip_prefix("https://"))
+        .unwrap_or("");
+    let origin_authority = stripped.split('/').next().unwrap_or("");
+    !origin_authority.is_empty() && origin_authority.eq_ignore_ascii_case(host)
+}
+
+async fn security_middleware(
+    State(state): State<Arc<AppState>>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let headers = req.headers();
+    let host = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+
+    // Block DNS rebinding when bound to loopback
+    if state.loopback_only && !host.is_empty() && !is_allowed_loopback_host(host) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+
+    // Block cross-origin requests (replaces CorsLayer::permissive)
+    if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
+        if host.is_empty() || !origin_matches_host(origin, host) {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+    }
+
+    // Enforce token auth on all /api/* routes
+    if req.uri().path().starts_with("/api/") && !has_valid_api_token(headers, &state.auth_token) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "unauthorized — open the tokenized Rocky URL or provide X-Rocky-Token / Authorization: Bearer" })),
+        )
+            .into_response();
+    }
+
+    let mut resp = next.run(req).await;
+    let resp_headers = resp.headers_mut();
+    resp_headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    resp_headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    resp_headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    resp
 }
 
 // ── public entry point ───────────────────────────────────────────────────────
@@ -34,14 +185,34 @@ pub struct AppState {
 pub fn run(db: &Db, cfg: &Config) -> Result<()> {
     let teacher = make_teacher_optional(cfg);
     let has_llm = teacher.is_some();
+
+    // Allow ROCKY_BIND to override the default loopback bind. Used by the
+    // Docker image to expose the UI on the container's external interface
+    // (e.g. ROCKY_BIND=0.0.0.0:7777).
+    let bind = std::env::var("ROCKY_BIND").unwrap_or_else(|_| "127.0.0.1:0".to_string());
+    let loopback_only = bind.starts_with("127.0.0.1:")
+        || bind.starts_with("localhost:")
+        || bind.starts_with("[::1]:");
+
+    let env_token = std::env::var("ROCKY_TOKEN")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let auth_token = env_token.clone().unwrap_or_else(generate_auth_token);
+
     let state = Arc::new(AppState {
         db: db.clone(),
         teacher,
         config: cfg.clone(),
+        auth_token: auth_token.clone(),
+        loopback_only,
     });
+    // Keep one Arc outside rt.block_on so Teacher's reqwest::blocking::Client
+    // is dropped after the Tokio runtime exits (avoids blocking-drop panic).
+    let _keep_state_until_after_rt = Arc::clone(&state);
 
     let rt = tokio::runtime::Runtime::new()?;
-    rt.block_on(async {
+    let res = rt.block_on(async {
         let app = Router::new()
             .route("/", get(serve_app))
             .route("/api/data", get(get_data))
@@ -49,7 +220,10 @@ pub fn run(db: &Db, cfg: &Config) -> Result<()> {
             .route("/api/quiz/start", post(quiz_start))
             .route("/api/quiz/assess", post(quiz_assess))
             .route("/api/quiz/evaluate", post(quiz_evaluate))
-            .route("/api/transcribe", post(transcribe))
+            .route(
+                "/api/transcribe",
+                post(transcribe).layer(DefaultBodyLimit::max(MAX_AUDIO_UPLOAD_BYTES)),
+            )
             .route("/api/prompt-iq", get(get_prompt_iq))
             .route("/api/topic/delete-question", post(delete_bank_question))
             .route("/api/topic/generate-questions", post(generate_bank_questions))
@@ -65,21 +239,27 @@ pub fn run(db: &Db, cfg: &Config) -> Result<()> {
             // new question-bank items.
             .route("/api/lessons", post(ingest_lesson))
             .route("/api/topic/lessons", get(list_topic_lessons))
-            .layer(CorsLayer::permissive())
+            .layer(middleware::from_fn_with_state(
+                Arc::clone(&state),
+                security_middleware,
+            ))
             .with_state(state);
 
-        // Allow ROCKY_BIND to override the default loopback bind. Used by the
-        // Docker image to expose the UI on the container's external interface
-        // (e.g. ROCKY_BIND=0.0.0.0:7777).
-        let bind = std::env::var("ROCKY_BIND").unwrap_or_else(|_| "127.0.0.1:0".to_string());
         let listener = tokio::net::TcpListener::bind(&bind).await?;
         let addr = listener.local_addr()?;
+        let launch_url = format!("http://{addr}/?token={auth_token}");
 
         println!(
-            "  {} Rocky running at http://{}",
+            "  {} Rocky running at {}",
             "✓".truecolor(29, 158, 117),
-            addr
+            launch_url
         );
+        if !loopback_only && env_token.is_none() {
+            println!(
+                "  {} Non-loopback bind without ROCKY_TOKEN — generated one-time token above",
+                "ℹ".truecolor(239, 159, 39)
+            );
+        }
         if has_llm {
             println!("  {} LLM quiz enabled", "✓".truecolor(29, 158, 117));
         } else {
@@ -95,17 +275,20 @@ pub fn run(db: &Db, cfg: &Config) -> Result<()> {
         if std::env::var("ROCKY_BIND").is_err() {
             #[cfg(target_os = "macos")]
             let _ = std::process::Command::new("open")
-                .arg(format!("http://{addr}"))
+                .arg(&launch_url)
                 .spawn();
             #[cfg(not(target_os = "macos"))]
             let _ = std::process::Command::new("xdg-open")
-                .arg(format!("http://{addr}"))
+                .arg(&launch_url)
                 .spawn();
         }
 
         axum::serve(listener, app).await?;
         Ok(())
-    })
+    });
+    drop(rt);
+    drop(_keep_state_until_after_rt);
+    res
 }
 
 fn make_teacher_optional(cfg: &Config) -> Option<Teacher> {
@@ -124,8 +307,65 @@ fn make_teacher_optional(cfg: &Config) -> Option<Teacher> {
 
 // ── routes ───────────────────────────────────────────────────────────────────
 
-async fn serve_app() -> Html<&'static str> {
-    Html(include_str!("app.html"))
+#[derive(Deserialize)]
+struct AppQuery {
+    token: Option<String>,
+}
+
+async fn serve_app(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(q): Query<AppQuery>,
+) -> Response {
+    // 1. Token provided via launch URL (?token=...) → set HttpOnly cookie and
+    //    redirect to / so the secret doesn't linger in the URL bar or history.
+    if let Some(tok) = q.token.as_deref() {
+        if constant_time_eq(tok.trim(), &state.auth_token) {
+            let cookie = format!(
+                "{AUTH_COOKIE_NAME}={}; HttpOnly; SameSite=Strict; Path=/",
+                state.auth_token
+            );
+            let mut resp = Redirect::to("/").into_response();
+            if let Ok(val) = HeaderValue::from_str(&cookie) {
+                resp.headers_mut().insert(header::SET_COOKIE, val);
+            }
+            return resp;
+        }
+    }
+
+    // 2. Valid session cookie → serve the app.
+    if has_valid_api_token(&headers, &state.auth_token) {
+        return Html(include_str!("app.html")).into_response();
+    }
+
+    // 3. Unauthenticated → minimal unlock page (useful for Docker / manual URLs).
+    let unlock_html = r#"<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Rocky — Authentication Required</title>
+<style>
+  body { font-family: system-ui, -apple-system, sans-serif; background: #0f1115; color: #e5e7eb; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; }
+  .card { background: #161922; border: 1px solid #2a2f3d; border-radius: 10px; padding: 28px; max-width: 420px; width: 90%; }
+  h1 { font-size: 18px; margin: 0 0 8px; }
+  p { font-size: 13px; color: #9ca3af; line-height: 1.5; margin: 0 0 16px; }
+  input { width: 100%; box-sizing: border-box; padding: 10px 12px; border-radius: 6px; border: 1px solid #374151; background: #0b0d12; color: #f3f4f6; font-family: ui-monospace, monospace; font-size: 13px; margin-bottom: 12px; }
+  button { width: 100%; padding: 10px; border-radius: 6px; border: none; background: #1d9e75; color: #fff; font-weight: 600; cursor: pointer; }
+  button:hover { background: #178260; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <h1>Rocky — Token Required</h1>
+    <p>Open the tokenized URL printed in your terminal, or paste your session token (<code>ROCKY_TOKEN</code>) below.</p>
+    <form method="get" action="/">
+      <input type="password" name="token" placeholder="Paste session token" autocomplete="off" required autofocus>
+      <button type="submit">Unlock Rocky</button>
+    </form>
+  </div>
+</body>
+</html>"#;
+    (StatusCode::UNAUTHORIZED, Html(unlock_html)).into_response()
 }
 
 async fn get_data(
@@ -363,6 +603,9 @@ async fn quiz_assess(
     State(state): State<Arc<AppState>>,
     Json(req): Json<QuizAssessReq>,
 ) -> Result<Json<QuizAssessResp>, StatusCode> {
+    if !req.score.is_finite() || !(0.0..=1.0).contains(&req.score) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
     let db = state.db.clone();
     let new_r = tokio::task::spawn_blocking(move || {
         db.record_quiz_review(&req.node_id, req.score, &req.question)
@@ -448,18 +691,16 @@ async fn quiz_evaluate(
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
-    // Record the review (record_quiz_review also calls add_review internally)
-    let score = eval.score;
+    // Record the review once with full answer/feedback details
+    let score = eval.score.clamp(0.0, 1.0);
     let question2 = req.question.clone();
     let answer2 = req.answer.clone();
     let feedback2 = eval.feedback.clone();
     tokio::task::spawn_blocking(move || {
-        // Update FSRS + write review row
-        let _ = db.record_quiz_review(&node_id, score, &question2);
-        // Override the review row with full answer/feedback details
-        let _ = db.add_review(&node_id, &question2, &answer2, &feedback2, score);
+        db.record_quiz_review_full(&node_id, score, &question2, &answer2, &feedback2)
     })
     .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
     Ok(Json(QuizEvalResp {
@@ -1530,5 +1771,41 @@ mod tests {
             .find(|n| n["id"] == "zero-copy-parsing")
             .unwrap();
         assert_eq!(topic_after["in_grace_period"], Value::Bool(false));
+    }
+
+    #[test]
+    fn auth_helpers_validate_tokens_hosts_and_origins() {
+        assert!(constant_time_eq("abc123", "abc123"));
+        assert!(!constant_time_eq("abc123", "abc124"));
+        assert!(!constant_time_eq("abc", "abcd"));
+
+        let mut headers = HeaderMap::new();
+        assert!(!has_valid_api_token(&headers, "secret"));
+
+        headers.insert(
+            header::COOKIE,
+            HeaderValue::from_static("foo=1; rocky_token=secret; bar=2"),
+        );
+        assert!(has_valid_api_token(&headers, "secret"));
+        assert!(!has_valid_api_token(&headers, "wrong"));
+
+        let mut bearer_headers = HeaderMap::new();
+        bearer_headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_static("Bearer secret"),
+        );
+        assert!(has_valid_api_token(&bearer_headers, "secret"));
+
+        let mut custom_headers = HeaderMap::new();
+        custom_headers.insert("x-rocky-token", HeaderValue::from_static("secret"));
+        assert!(has_valid_api_token(&custom_headers, "secret"));
+
+        assert!(is_allowed_loopback_host("127.0.0.1:7777"));
+        assert!(is_allowed_loopback_host("localhost:7777"));
+        assert!(is_allowed_loopback_host("[::1]:7777"));
+        assert!(!is_allowed_loopback_host("evil.example:7777"));
+
+        assert!(origin_matches_host("http://127.0.0.1:7777", "127.0.0.1:7777"));
+        assert!(!origin_matches_host("https://evil.example", "127.0.0.1:7777"));
     }
 }

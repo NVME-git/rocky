@@ -2824,47 +2824,84 @@ fn gemini_hooks_path() -> Option<std::path::PathBuf> {
     dirs::home_dir().map(|h| h.join(".gemini").join("config").join("hooks.json"))
 }
 
+fn read_json_object_strict(path: &std::path::Path) -> Result<serde_json::Value> {
+    if !path.exists() {
+        return Ok(serde_json::json!({}));
+    }
+    let text = std::fs::read_to_string(path)
+        .with_context(|| format!("reading {}", path.display()))?;
+    if text.trim().is_empty() {
+        return Ok(serde_json::json!({}));
+    }
+    let val: serde_json::Value = serde_json::from_str(&text).with_context(|| {
+        format!(
+            "{} is not valid JSON — refusing to overwrite it; please fix syntax errors and retry",
+            path.display()
+        )
+    })?;
+    if !val.is_object() {
+        anyhow::bail!("{} must be a JSON object", path.display());
+    }
+    Ok(val)
+}
+
+fn write_json_atomic(path: &std::path::Path, val: &serde_json::Value) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("json.rocky-tmp");
+    std::fs::write(&tmp, serde_json::to_string_pretty(val)?)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+fn format_hook_command(bin: &str) -> String {
+    if bin.contains(char::is_whitespace) {
+        let escaped = bin.replace('"', "\\\"");
+        format!("\"{escaped}\" hook")
+    } else {
+        format!("{bin} hook")
+    }
+}
+
+fn is_rocky_hook_cmd(c: &str, expected: &str) -> bool {
+    c == expected
+        || c == "rocky hook"
+        || c.ends_with("/rocky hook")
+        || c.ends_with("\\rocky.exe hook")
+        || c.ends_with("/rocky\" hook")
+        || c.ends_with("\\rocky.exe\" hook")
+}
+
 fn install_agent_hook() -> Result<(bool, String)> {
     let mut msgs = Vec::new();
     let mut any_installed = false;
 
     // Use the resolved binary path so the hook works regardless of shell PATH
-    let rocky_bin = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.to_str().map(|s| s.to_string()))
-        .unwrap_or_else(|| "rocky".to_string());
-    let cmd = format!("{rocky_bin} hook");
+    let rocky_bin = rocky_bin_path();
+    let cmd = format_hook_command(&rocky_bin);
 
     // 1. Antigravity / AGY (~/.gemini/config/hooks.json)
     if let Some(gemini_hooks) = gemini_hooks_path() {
         if let Some(parent) = gemini_hooks.parent() {
             if parent.exists() || dirs::home_dir().map(|h| h.join(".gemini").exists()).unwrap_or(false) {
-                let mut hooks_obj: serde_json::Value = if gemini_hooks.exists() {
-                    let text = std::fs::read_to_string(&gemini_hooks).unwrap_or_default();
-                    serde_json::from_str(&text).unwrap_or(serde_json::json!({}))
-                } else {
-                    serde_json::json!({})
-                };
+                let mut hooks_obj = read_json_object_strict(&gemini_hooks)?;
 
                 let rocky_entry = hooks_obj
                     .as_object_mut()
-                    .and_then(|obj| {
-                        Some(obj.entry("rocky-promptiq").or_insert(serde_json::json!({})))
-                    });
+                    .map(|obj| obj.entry("rocky-promptiq").or_insert(serde_json::json!({})));
 
                 if let Some(rocky_val) = rocky_entry {
                     let pre_inv = rocky_val
                         .as_object_mut()
-                        .and_then(|obj| {
-                            Some(obj.entry("PreInvocation").or_insert(serde_json::json!([])))
-                        });
+                        .map(|obj| obj.entry("PreInvocation").or_insert(serde_json::json!([])));
 
                     if let Some(arr_val) = pre_inv {
                         if let Some(arr) = arr_val.as_array_mut() {
                             let already = arr.iter().any(|v| {
                                 v.get("command")
                                     .and_then(|c| c.as_str())
-                                    .map(|c| c == cmd || c.ends_with("/rocky hook") || c == "rocky hook")
+                                    .map(|c| is_rocky_hook_cmd(c, &cmd))
                                     .unwrap_or(false)
                             });
                             if !already {
@@ -2872,8 +2909,7 @@ fn install_agent_hook() -> Result<(bool, String)> {
                                     "type": "command",
                                     "command": cmd
                                 }));
-                                std::fs::create_dir_all(parent)?;
-                                std::fs::write(&gemini_hooks, serde_json::to_string_pretty(&hooks_obj)?)?;
+                                write_json_atomic(&gemini_hooks, &hooks_obj)?;
                                 msgs.push(format!("Antigravity hook installed → {}", gemini_hooks.display()));
                                 any_installed = true;
                             } else {
@@ -2890,12 +2926,7 @@ fn install_agent_hook() -> Result<(bool, String)> {
     if let Some(claude_path) = claude_settings_path() {
         let parent = claude_path.parent();
         if parent.map(|p| p.exists()).unwrap_or(false) || dirs::home_dir().map(|h| h.join(".claude").exists()).unwrap_or(false) {
-            let mut settings: serde_json::Value = if claude_path.exists() {
-                let text = std::fs::read_to_string(&claude_path).unwrap_or_default();
-                serde_json::from_str(&text).unwrap_or(serde_json::json!({}))
-            } else {
-                serde_json::json!({})
-            };
+            let mut settings = read_json_object_strict(&claude_path)?;
 
             let hooks = settings
                 .as_object_mut()
@@ -2918,12 +2949,12 @@ fn install_agent_hook() -> Result<(bool, String)> {
                     .and_then(|h| h.as_array())
                     .map(|hooks| hooks.iter().any(|h| {
                         h.get("command").and_then(|c| c.as_str())
-                            .map(|c| c == cmd || c.ends_with("/rocky hook") || c == "rocky hook")
+                            .map(|c| is_rocky_hook_cmd(c, &cmd))
                             .unwrap_or(false)
                     }))
                     .unwrap_or(false);
                 let in_flat = v.get("command").and_then(|c| c.as_str())
-                    .map(|c| c == cmd || c == "rocky hook" || c.ends_with("/rocky hook"))
+                    .map(|c| is_rocky_hook_cmd(c, &cmd))
                     .unwrap_or(false);
                 in_nested || in_flat
             });
@@ -2934,10 +2965,7 @@ fn install_agent_hook() -> Result<(bool, String)> {
                 });
                 arr.push(entry);
 
-                if let Some(p) = claude_path.parent() {
-                    std::fs::create_dir_all(p)?;
-                }
-                std::fs::write(&claude_path, serde_json::to_string_pretty(&settings)?)?;
+                write_json_atomic(&claude_path, &settings)?;
                 msgs.push(format!("Claude hook installed → {}", claude_path.display()));
                 any_installed = true;
             } else {
@@ -2960,20 +2988,15 @@ fn uninstall_agent_hook() -> Result<(bool, String)> {
     // 1. Antigravity / AGY
     if let Some(gemini_hooks) = gemini_hooks_path() {
         if gemini_hooks.exists() {
-            if let Ok(text) = std::fs::read_to_string(&gemini_hooks) {
-                if let Ok(mut hooks_obj) = serde_json::from_str::<serde_json::Value>(&text) {
-                    let mut removed = false;
-                    if let Some(obj) = hooks_obj.as_object_mut() {
-                        if obj.remove("rocky-promptiq").is_some() {
-                            removed = true;
-                        }
-                    }
-                    if removed {
-                        std::fs::write(&gemini_hooks, serde_json::to_string_pretty(&hooks_obj)?)?;
-                        msgs.push(format!("Antigravity hook removed from {}", gemini_hooks.display()));
-                        any_removed = true;
-                    }
-                }
+            let mut hooks_obj = read_json_object_strict(&gemini_hooks)?;
+            let removed = hooks_obj
+                .as_object_mut()
+                .map(|obj| obj.remove("rocky-promptiq").is_some())
+                .unwrap_or(false);
+            if removed {
+                write_json_atomic(&gemini_hooks, &hooks_obj)?;
+                msgs.push(format!("Antigravity hook removed from {}", gemini_hooks.display()));
+                any_removed = true;
             }
         }
     }
@@ -2981,9 +3004,7 @@ fn uninstall_agent_hook() -> Result<(bool, String)> {
     // 2. Claude Code
     if let Some(path) = claude_settings_path() {
         if path.exists() {
-            let text = std::fs::read_to_string(&path)?;
-            let mut settings: serde_json::Value = serde_json::from_str(&text)
-                .unwrap_or(serde_json::json!({}));
+            let mut settings = read_json_object_strict(&path)?;
 
             let removed = if let Some(arr) = settings
                 .get_mut("hooks")
@@ -2994,13 +3015,13 @@ fn uninstall_agent_hook() -> Result<(bool, String)> {
                 arr.retain(|v| {
                     let is_flat = v.get("command")
                         .and_then(|c| c.as_str())
-                        .map(|c| c == "rocky hook" || c.ends_with("/rocky hook"))
+                        .map(|c| is_rocky_hook_cmd(c, "rocky hook"))
                         .unwrap_or(false);
                     let is_nested = v.get("hooks")
                         .and_then(|h| h.as_array())
                         .map(|hooks| hooks.iter().any(|h| {
                             h.get("command").and_then(|c| c.as_str())
-                                .map(|c| c == "rocky hook" || c.ends_with("/rocky hook"))
+                                .map(|c| is_rocky_hook_cmd(c, "rocky hook"))
                                 .unwrap_or(false)
                         }))
                         .unwrap_or(false);
@@ -3012,7 +3033,7 @@ fn uninstall_agent_hook() -> Result<(bool, String)> {
             };
 
             if removed {
-                std::fs::write(&path, serde_json::to_string_pretty(&settings)?)?;
+                write_json_atomic(&path, &settings)?;
                 msgs.push("Claude hook removed".into());
                 any_removed = true;
             }
