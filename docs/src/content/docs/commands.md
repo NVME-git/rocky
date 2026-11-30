@@ -102,19 +102,19 @@ The **Weakest** line gives you a one-line "next thing to drill" pointer without 
 
 ### `rocky view`
 
-Open the web UI. **This is the recommended quiz interface** — see **Quick Start → Step 3** for the full walkthrough.
+Open the zero-LLM web atlas — see **Quick Start → Step 3** for the full walkthrough.
 
 ```bash
 rocky view
-# ✓ Rocky running at http://127.0.0.1:XXXXX
+# ✓ Rocky Atlas running at http://127.0.0.1:XXXXX/?token=<session-token>
 ```
 
-Four tabs: **Dashboard** (Rocky IQ banner), **Knowledge Map** (interactive 2-hop wormhole graph), **Review Queue** (one-click *Quiz top 5*), **Saga** (cinematic timelapse). Voice input via the 🎤 button uses local `whisper.cpp`.
+Includes **Dashboard** (Rocky IQ + PromptIQ), **Projects**, **Knowledge Map** (2-hop wormhole graph + Chart mode), **Review Queue** (search, domain/project filters, instant **Flashcards (5)**, **Copy Agent Quiz**, **Copy Teacher Prompt**), **Saga**, **Recycle Bin**, and **Feedback**. Spoken self-check via the 🎤 button uses local `whisper.cpp` with zero LLM required.
 
 Environment overrides:
 
-- `ROCKY_NO_OPEN=1` — skip auto-opening the browser (useful when iterating on the UI source).
-- `ROCKY_BIND=0.0.0.0:7777` — expose the UI off-loopback (e.g. when serving from a remote box).
+- `ROCKY_BIND=0.0.0.0:7777` — expose the UI off-loopback (e.g. Docker / remote box; also skips auto-opening the browser).
+- `ROCKY_TOKEN=<secret>` — set an explicit session token instead of generating a random per-launch token (recommended with `ROCKY_BIND`).
 
 ### `rocky sync` / `rocky restore`
 

@@ -2,7 +2,7 @@
 title: "Voice (alpha — push-to-talk)"
 order: 10
 ---
-The web UI now has a 🎤 button next to the answer textarea. Hold it, speak your answer, release — the transcript drops into the textarea so you can edit before submitting. Default backend is fully local: a `whisper.cpp` subprocess Rocky shells out to. Nothing leaves the machine.
+The Question Bank flip cards in `rocky view` include a **🎤** button for **spoken self-check**: hold it, speak your answer aloud, release — local `whisper.cpp` transcribes your words and flips the card so you can compare what you actually said side-by-side with the ideal answer and self-score honestly (`✗ / ~ / ✓ / ★`) with **zero LLM required**. Nothing leaves the machine.
 
 ## Setup — one line
 

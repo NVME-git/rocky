@@ -53,53 +53,51 @@ No LLM cost on the Rocky side. The agent's own context window does the extractio
 
 ---
 
-## Step 3: Quiz in Rocky View (recommended)
-
-The terminal works, but the browser is where Rocky actually shines:
+## Step 3: Explore, Flashcard Drill & Curate in Rocky View
 
 ```bash
 rocky view
 ```
 
-A local server starts on `127.0.0.1:<random-port>` and your browser opens straight into the **Dashboard**. The first thing you see is your **Rocky IQ** — a single 0–100 number that summarises how well you'd recall everything in your PKG right now.
+A local server starts on `127.0.0.1:<random-port>` with a per-launch session token (`/?token=...`) and opens your **Dashboard** — **zero API key and zero Ollama required**. The first thing you see is your **Rocky IQ** (0–100) alongside **PromptIQ** and your domain health.
 
-Four tabs share the same data: **Dashboard**, **Knowledge Map**, **Review Queue**, **Saga**. Click **Quiz top 5** in the Review Queue to start a focused session on your weakest topics. Answers go in via keyboard or the 🎤 button (voice is local via `whisper.cpp`; nothing leaves the machine). The IQ banner updates live as your scores come in.
-
-**Why the browser instead of the terminal?** The graph view turns the PKG from a flat list into something you can actually feel — clusters, gaps, and the shape of what you've learned all become visible. The answer experience is also just nicer: real text wrapping, voice input, instant graph updates, and the IQ dial right there.
+`rocky view` is your **visual atlas and topic curator**:
+- **Instant Flashcards & Spoken Self-Check:** Click **Flashcards (5)** in the Review Queue (or tap any Question Bank card in a topic's Detail Panel) to flip and self-score with `✗ / ~ / ✓ / ★`. Hold the **🎤** button to speak your answer aloud — local `whisper.cpp` transcribes it and flips the card so you can compare what you actually said against the ideal answer.
+- **Curate → Agent Handoff:** Filter the Review Queue by domain/project or chart a cluster on the Knowledge Map, then click **Copy Agent Quiz** or **Copy Teacher Prompt** (or **Quiz in Agent** / **Teach in Agent** on any topic card) to copy a tailored `/rocky-quiz` command straight to your clipboard.
 
 ### Dashboard
 
-Rocky IQ banner with the live score and gradient bar, recent activity, and weakest topics at a glance.
+Rocky IQ and PromptIQ banners with live scores, sparklines, domain health, and recent activity.
 
 ![Dashboard](screenshots/rocky-dashboard.png)
 
 ### Knowledge Map
 
-Interactive 2-hop "wormhole" graph — bounded to ~28 nodes on screen at a time regardless of PKG size. Click any node to warp focus to it. Edges are colour-coded by kind, weakest topics glow for attention.
+Interactive 2-hop "wormhole" graph — bounded to ~28 nodes on screen at a time regardless of PKG size. Click any node to warp focus, or toggle **📍 Chart** to select a custom pathway and launch **Flashcards** or **Teach in Agent**.
 
 ![Knowledge Explorer](screenshots/rocky-explore.png)
 
 ### Review Queue
 
-Flat list of every topic that needs attention, ranked by `recall_now` ascending. **Quiz top 5** is a single click — the most direct path from "open the app" to "start drilling."
+Searchable, filterable list of every topic (by domain, project, recall band, or 48h grace period). One click launches **Flashcards (5)** or copies a curated **Agent Quiz** / **Teacher Prompt**.
 
 ![Review Queue](screenshots/rocky-queue.png)
 
-The **Saga** tab is a cinematic timelapse of your knowledge graph growing over time — gated behind ~30 days of consistent reviewing as a reward, so it doesn't get a screenshot here.
+The **Saga** tab is a cinematic timelapse of your knowledge graph growing over time — unlocked as a reward after consistent reviewing.
 
 ---
 
-## Step 4: Quick inline review without leaving the agent
+## Step 4: Deep Socratic Quiz & Teacher Mode in your Agent
 
-If you'd rather not switch contexts, you can quiz directly inside Claude Code:
+Paste a handoff from `rocky view` — or invoke `/rocky-quiz` directly inside AGY, Claude Code, or OpenCode:
 
+```text
+/rocky-quiz                                          # 3 weakest topics (Quiz Mode)
+/rocky-quiz --mode teacher "SQLite WAL Mode"         # Socratic Teacher Mode with live repo context
+/rocky-quiz --domain Security --repo rocky           # filtered drill
 ```
-/rocky-quiz
-```
 
-The agent picks your weakest topics by `recall_now`, asks one question per topic from the canonical question bank, and writes the score back. Same FSRS state advancement as Rocky View — just text-only and inline.
-
-This is best for *quick* reviews — a couple of questions between tasks. For a real study session, open Rocky View.
+Your coding agent already has your subscription, your open files, and your recent git history — so it can teach with real code examples, grade free-text answers honestly, add new cards (`rocky add-question`), and persist reviews (`rocky review`) so your FSRS schedule and Rocky IQ update immediately.
 
 ---
 

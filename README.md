@@ -71,12 +71,12 @@ Three steps. The first one is *work normally*.
        interactive sessions.
 
 3. When you're ready to drill, run:     rocky view
-   ──> Browser opens to your Dashboard with your live Rocky IQ,
-       Knowledge Map, Review Queue (one-click "Quiz top 5"),
-       Sessions, Projects, and a cinematic Saga timelapse.
+   ──> Browser opens to your zero-LLM Knowledge Atlas: live Rocky IQ,
+       Knowledge Map, Review Queue (instant Flashcards + spoken self-check),
+       Projects, Saga timelapse, and one-click "Quiz / Teach in Agent" handoff.
 ```
 
-Inline reviews without leaving the agent: type `/rocky-quiz` in your coding agent.
+Deep Socratic quizzes & Teacher Mode in your coding agent: type `/rocky-quiz` or `/rocky-quiz --mode teacher` (or paste a curated handoff copied from `rocky view`).
 Adopting Rocky on an existing repo: type `/rocky-backfill` once.
 
 For **CI / automation**, prefer the underlying skills directly: call `/rocky-checkpoint` after every push, and `/rocky-promptiq` on a slower cadence (e.g., weekly cron). `/rocky-review` is built for interactive wrap-ups; in CI it makes a single failure look like two.
@@ -87,10 +87,10 @@ For **CI / automation**, prefer the underlying skills directly: call `/rocky-che
 
 | Surface | What it does |
 |---|---|
-| **Agent skills** | The five `/rocky-*` skills (AGY, Claude Code, OpenCode, or `.agents/skills/`) do the work — extraction, quizzing, backfill, prompt scoring |
-| **`rocky view`** (web UI) | Recommended quiz interface — graph + IQ banner + voice (local `whisper.cpp`) + Saga timelapse |
+| **Agent skills** | The five `/rocky-*` skills (AGY, Claude Code, OpenCode, or `.agents/skills/`) handle extraction, Socratic quizzing (`--mode quiz` & `--mode teacher`), backfill, and PromptIQ rescoring — using your existing agent with zero extra API keys |
+| **`rocky view`** (web UI) | Zero-LLM visual atlas — Dashboard, Knowledge Map, Review Queue, instant Anki flashcards + spoken self-check (local `whisper.cpp`), Saga timelapse, and one-click Agent Handoff |
 | **Obsidian export** | Markdown notes with Dataview dashboards in your vault |
-| **CLI** | All the primitives the skills compose — useful for scripting, backups, ad-hoc analysis |
+| **CLI** | All the primitives the skills compose (`due`, `list --domain/--repo`, `review`, `add-question`, `sync`) |
 
 ---
 
@@ -124,9 +124,9 @@ Full setup in [Sync & Backup](https://nvme-git.github.io/rocky/sync-and-backup/)
 
 ---
 
-## Voice (alpha)
+## Voice (spoken self-check)
 
-Push-to-talk on the answer textarea in `rocky view`. Default backend is local `whisper.cpp` — nothing leaves the machine.
+Push-to-talk 🎤 button on Question Bank cards in `rocky view`: hold it, speak your answer, release — local `whisper.cpp` transcribes what you said and flips the card so you can compare your spoken answer against the ideal answer and self-score honestly (`✗ / ~ / ✓ / ★`) with zero LLM required. Nothing leaves the machine.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/NVME-git/rocky/main/scripts/install-whisper.sh | bash
