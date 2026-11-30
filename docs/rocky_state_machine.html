@@ -1,0 +1,952 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Rocky · Metadata State Machine</title>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    :root {
+      --background: #0d1117;
+      --foreground: #e6edf3;
+      --card: #161b22;
+      --card-border: #30363d;
+      --border: #30363d;
+      --muted-foreground: #8b949e;
+      --primary: #1d9e75;
+      --primary-foreground: #0d1117;
+      --canvas-font-size: 11px;
+      --inspector-font-size: 12px;
+    }
+    html, body { height: 100%; margin: 0; padding: 0; overflow: hidden; }
+    .node-card {
+      position: absolute;
+      width: 320px;
+      user-select: none;
+      transition: box-shadow 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+    }
+    .node-card .node-title { font-size: calc(var(--canvas-font-size) + 1px); }
+    .node-card .node-store { font-size: var(--canvas-font-size); }
+    .node-card pre {
+      margin: 0;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: var(--canvas-font-size);
+      line-height: 1.4;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    #inspectorBody { font-size: var(--inspector-font-size); }
+    #inspectorBody pre { font-size: calc(var(--inspector-font-size) - 1px); }
+    #inspectorBody .inspector-title { font-size: calc(var(--inspector-font-size) + 2px); }
+    .json-key {
+      color: var(--primary);
+      text-decoration: underline dotted;
+      text-underline-offset: 2px;
+      cursor: pointer;
+      border-radius: 2px;
+    }
+    .json-key:hover { background: color-mix(in srgb, var(--primary) 18%, transparent); }
+    .copy-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      padding: 1px 5px;
+      border-radius: 4px;
+      border: 1px solid transparent;
+      cursor: pointer;
+      transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+    }
+    .copy-chip:hover {
+      background: color-mix(in srgb, var(--primary) 14%, transparent);
+      border-color: color-mix(in srgb, var(--primary) 40%, transparent);
+      color: var(--foreground);
+    }
+    .copied-flash {
+      background: color-mix(in srgb, var(--primary) 28%, transparent) !important;
+      border-color: var(--primary) !important;
+    }
+  </style>
+</head>
+<body class="bg-[var(--background)] text-[var(--foreground)] antialiased flex flex-col h-screen">
+  <!-- Floating JSON Key Tooltip -->
+  <div id="keyTooltip" class="fixed hidden z-50 max-w-xs px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--card)] text-[var(--foreground)] shadow-lg pointer-events-none text-xs leading-snug">
+    <div id="keyTooltipName" class="font-mono font-bold text-[var(--primary)] mb-0.5"></div>
+    <div id="keyTooltipDesc" class="text-[var(--muted-foreground)]"></div>
+    <div class="text-[10px] text-[var(--muted-foreground)]/80 mt-1 pt-1 border-t border-[var(--border)]">Click to copy · Shift+Click to add to prompt tray</div>
+  </div>
+  <!-- Floating Copy Toast -->
+  <div id="copyToast" class="fixed bottom-4 right-4 z-50 hidden px-3 py-1.5 rounded-lg border border-[var(--primary)] bg-[var(--card)] text-[var(--foreground)] shadow-lg text-xs font-mono pointer-events-none"></div>
+  <!-- Floating Prompt Tray -->
+  <div id="promptTray" class="fixed bottom-4 left-1/2 -translate-x-1/2 z-40 hidden max-w-[88vw] px-3 py-2 rounded-xl border border-[var(--primary)]/50 bg-[var(--card)]/95 backdrop-blur shadow-xl flex flex-wrap items-center gap-1.5 text-xs">
+    <span class="text-[10px] uppercase tracking-wider font-bold text-[var(--muted-foreground)] mr-1">Prompt Tray</span>
+    <div id="promptTrayChips" class="flex flex-wrap items-center gap-1"></div>
+    <button id="promptTrayCopyBtn" class="ml-1 px-2 py-0.5 rounded bg-[var(--primary)] text-[var(--primary-foreground)] font-semibold hover:opacity-90">Copy all</button>
+    <button id="promptTrayClearBtn" class="px-2 py-0.5 rounded border border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]">Clear</button>
+  </div>
+
+  <!-- Top Toolbar -->
+  <header class="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 border-b border-[var(--border)] bg-[var(--card)] shrink-0 z-20">
+    <div class="flex items-center gap-3">
+      <span id="brandTitle" class="font-bold tracking-wider text-sm text-[var(--primary)]">ROCKY · PKG &amp; PROMPTIQ STATE MACHINE</span>
+      <span class="text-xs text-[var(--muted-foreground)]">Drag canvas to pan · Click any key, screen, store, or UI element to copy · Shift+Click for prompt tray</span>
+    </div>
+    <div class="flex items-center gap-2 text-xs">
+      <div id="flowButtons" class="flex items-center gap-1.5"></div>
+      <div class="flex items-center rounded border border-[var(--border)] overflow-hidden" title="Canvas font size">
+        <button id="canvasFontDown" title="Decrease canvas font size" class="px-2 py-1 text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--background)]">A-</button>
+        <span id="canvasFontLabel" class="px-1.5 py-1 text-[var(--muted-foreground)] border-x border-[var(--border)] font-mono">11px</span>
+        <button id="canvasFontUp" title="Increase canvas font size" class="px-2 py-1 text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--background)]">A+</button>
+      </div>
+      <button id="resetView" class="ml-1 px-2.5 py-1 rounded border border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]">Reset View</button>
+      <button id="toggleInspectorBtn" class="px-2.5 py-1 rounded border border-[var(--border)] text-[var(--foreground)] hover:border-[var(--primary)]">Hide Inspector</button>
+    </div>
+  </header>
+
+  <!-- Main Canvas + Inspector -->
+  <div id="mainLayout" class="flex flex-1 min-h-0 relative">
+    <div id="viewport" style="order: 2;" class="flex-1 relative overflow-hidden cursor-grab active:cursor-grabbing">
+      <div id="world" class="absolute top-0 left-0 origin-top-left" style="width: 2400px; height: 1400px;">
+        <svg id="edgesSvg" width="2400" height="1400" class="absolute inset-0 pointer-events-auto">
+          <defs>
+            <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="currentColor" />
+            </marker>
+          </defs>
+        </svg>
+        <div id="nodesLayer" class="absolute inset-0 pointer-events-none"></div>
+      </div>
+    </div>
+
+    <!-- Resize Handle -->
+    <div id="inspectorResizer" title="Drag to resize inspector" style="order: 3;" class="w-1.5 cursor-col-resize bg-transparent hover:bg-[var(--primary)]/40 transition-colors shrink-0 z-10"></div>
+
+    <!-- Side Inspector -->
+    <aside id="inspector" style="width: 350px; order: 4;" class="border-l border-[var(--border)] bg-[var(--card)] flex flex-col shrink-0 text-xs min-h-0">
+      <div class="flex items-center justify-between gap-2 px-3 py-2 border-b border-[var(--border)] shrink-0">
+        <span class="font-bold uppercase tracking-wider text-[var(--muted-foreground)]">Inspector</span>
+        <div class="flex items-center gap-1">
+          <button id="inspectorFontDown" title="Decrease inspector font size" class="px-1.5 py-1 rounded border border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] font-mono">A-</button>
+          <button id="inspectorFontUp" title="Increase inspector font size" class="px-1.5 py-1 rounded border border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] font-mono">A+</button>
+          <button id="dockInspectorBtn" title="Dock Inspector Right" class="p-1.5 rounded border border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"></button>
+          <button id="expandInspectorBtn" title="Expand Inspector" class="p-1.5 rounded border border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"></button>
+          <button id="hideInspectorBtn" title="Hide Inspector" class="p-1.5 rounded border border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          </button>
+        </div>
+      </div>
+      <div id="inspectorBody" class="p-4 overflow-y-auto flex-1 text-[var(--muted-foreground)] leading-relaxed space-y-3">
+        Click any state card, JSON key, store chip, or transition arrow to inspect or copy exact Rocky identifiers into your prompt.
+      </div>
+    </aside>
+  </div>
+
+  <script>
+    const CONFIG = {
+      title: 'ROCKY · PKG & PROMPTIQ STATE MACHINE',
+      flows: [
+        { id: 'all', label: 'All' },
+        { id: 'ingestion', label: 'Ingestion & Queue' },
+        { id: 'review', label: 'Quiz & FSRS' },
+        { id: 'lifecycle', label: 'Recycle Bin & Sync' },
+        { id: 'promptiq', label: 'PromptIQ' },
+      ],
+    };
+
+    const STATES = [
+      {
+        id: 'queued_diff',
+        title: 'S0 · Queued Commit Diff',
+        store: 'Db (graph.db) -> pending_diffs',
+        flows: ['all', 'ingestion'],
+        x: 60, y: 100,
+        json: {
+          id: 42,
+          project_path: '/home/user/work/rocky',
+          commit_sha: '2674a93',
+          commit_msg: 'security(phase-0): harden server',
+          queued_at: '2026-11-30T01:19:14+00:00',
+        },
+      },
+      {
+        id: 'grace_topic',
+        title: 'S1 · New Topic (48h Grace)',
+        store: 'Db (graph.db) -> nodes + contexts + obsidian::write_node',
+        flows: ['all', 'ingestion', 'review'],
+        x: 500, y: 100,
+        json: {
+          id: 'sqlite-wal-mode',
+          topic: 'SQLite WAL Mode',
+          kind: 'concept',
+          domain: 'Data',
+          stability: 4.0,
+          difficulty: 0.5,
+          review_count: 0,
+          encounter_count: 1,
+          in_grace_period: true,
+          repos: ['rocky'],
+          question_bank: 2,
+          discarded_at: null,
+        },
+      },
+      {
+        id: 'known_topic',
+        title: 'S2 · Known (recall ≥ 0.60)',
+        store: 'Db (graph.db) -> nodes + reviews + iq_snapshots',
+        flows: ['all', 'review', 'lifecycle'],
+        x: 960, y: 100,
+        json: {
+          id: 'sqlite-wal-mode',
+          classification: 'known',
+          retrievability: 0.96,
+          mastery: 0.90,
+          recall_now: 0.864,
+          stability: 8.4,
+          difficulty: 0.45,
+          review_count: 2,
+          in_grace_period: false,
+        },
+      },
+      {
+        id: 'fading_topic',
+        title: 'S3 · Fading / Stale (0.30–0.59)',
+        store: 'Db (graph.db) -> nodes + edges',
+        flows: ['all', 'review'],
+        x: 1420, y: 100,
+        json: {
+          id: 'sqlite-wal-mode',
+          classification: 'stale',
+          retrievability: 0.58,
+          mastery: 0.78,
+          recall_now: 0.452,
+          stability: 8.4,
+          last_reviewed: '2026-11-18',
+        },
+      },
+      {
+        id: 'gap_topic',
+        title: 'S4 · Knowledge Gap (< 0.30)',
+        store: 'Db (graph.db) -> nodes + reviews',
+        flows: ['all', 'review'],
+        x: 1880, y: 100,
+        json: {
+          id: 'sqlite-wal-mode',
+          classification: 'new',
+          retrievability: 0.99,
+          mastery: 0.20,
+          recall_now: 0.198,
+          stability: 2.52,
+          difficulty: 0.55,
+          review_count: 3,
+        },
+      },
+      {
+        id: 'lesson_enriched',
+        title: 'S5 · Lesson-Enriched Topic',
+        store: 'Db (graph.db) -> lessons + nodes.question_bank',
+        flows: ['all', 'review'],
+        x: 1420, y: 540,
+        json: {
+          id: 'lesson-1796001500000-0',
+          node_id: 'sqlite-wal-mode',
+          source_agent: 'claude',
+          source_url: 'https://claude.ai/chat/...',
+          enrichment_summary: 'Explained WAL checkpointing and busy_timeout.',
+          added_questions: 3,
+          enriched_at: '2026-11-30T02:10:00+00:00',
+        },
+      },
+      {
+        id: 'recycle_bin',
+        title: 'S6 · Soft-Deleted (Recycle Bin)',
+        store: 'Db (graph.db) -> nodes (discarded_at != NULL)',
+        flows: ['all', 'lifecycle'],
+        x: 960, y: 540,
+        json: {
+          id: 'sqlite-wal-mode',
+          topic: 'SQLite WAL Mode',
+          discarded_at: '2026-11-30T03:00:00+00:00',
+          review_count: 2,
+        },
+      },
+      {
+        id: 'deleted_topic',
+        title: 'S7 · Permanently Deleted',
+        store: 'Db::delete_node + obsidian::delete_node',
+        flows: ['all', 'lifecycle'],
+        x: 960, y: 960,
+        json: {
+          id: 'sqlite-wal-mode',
+          deleted: true,
+        },
+      },
+      {
+        id: 'synced_backup',
+        title: 'S8 · Exported & Git-Synced',
+        store: 'Db::export_pkg_json + sync::commit + sync::push',
+        flows: ['all', 'lifecycle'],
+        x: 500, y: 540,
+        json: {
+          version: 2,
+          exported_at: '2026-11-30T03:15:00+00:00',
+          nodes: 48,
+          edges: 64,
+          reviews: 120,
+          lessons: 9,
+          iq_snapshots: 30,
+        },
+      },
+      {
+        id: 'prompt_logged',
+        title: 'P0 · Prompt Logged (Heuristic)',
+        store: 'promptiq (prompt_iq.db) -> prompts + LocalLog (.rocky)',
+        flows: ['all', 'promptiq'],
+        x: 60, y: 960,
+        json: {
+          id: 108,
+          source: 'agy',
+          project_path: '/home/user/work/rocky',
+          heuristic_score: 78,
+          llm_score: null,
+          feedback: null,
+        },
+      },
+      {
+        id: 'prompt_rescored',
+        title: 'P1 · Prompt Rescored (LLM)',
+        store: 'promptiq (prompt_iq.db) -> prompts + iq_snapshots',
+        flows: ['all', 'promptiq'],
+        x: 500, y: 960,
+        json: {
+          id: 108,
+          source: 'agy',
+          heuristic_score: 78,
+          llm_score: 86,
+          feedback: 'good: specific file refs + verification clear',
+          evaluated_at: '2026-11-30 03:20:00',
+        },
+      },
+    ];
+
+    const EDGES = [
+      {
+        from: 'queued_diff', to: 'grace_topic',
+        flows: ['all', 'ingestion'],
+        screen: '/rocky-checkpoint / rocky checkpoint diff -> rocky add-topic',
+        uiElement: 'git post-commit hook (rocky post-commit) -> Db::drain_pending_diffs_up_to',
+        label: '/rocky-checkpoint\nrocky add-topic + mark --up-to-id',
+        detail: 'Agent drains pending_diffs up to max_id, extracts atomic topics + question_bank + edges, writes nodes in 48h grace period and Obsidian markdown.',
+      },
+      {
+        from: 'grace_topic', to: 'known_topic',
+        flows: ['all', 'review'],
+        screen: 'rocky view (Quiz Modal / Detail Panel) / /rocky-quiz',
+        uiElement: 'POST /api/quiz/assess | POST /api/quiz/evaluate (score >= 0.65)',
+        label: 'Quiz pass (score ≥ 0.65)\nrecord_quiz_review_full()',
+        detail: 'Ends 48h grace period (review_count > 0), increases FSRS stability, lowers difficulty, inserts review row, and pushes recall_now >= 0.60.',
+      },
+      {
+        from: 'grace_topic', to: 'gap_topic',
+        flows: ['all', 'review'],
+        screen: 'rocky view (Quiz Modal) / /rocky-quiz',
+        uiElement: 'POST /api/quiz/assess | POST /api/quiz/evaluate (score < 0.40)',
+        label: 'Quiz miss (score < 0.40)\nrecord_quiz_review_full()',
+        detail: 'Drops mastery below 0.30 and reduces stability (never increasing stability on failure), surfacing the topic at the top of Review Queue.',
+      },
+      {
+        from: 'known_topic', to: 'fading_topic',
+        flows: ['all', 'review'],
+        screen: 'fsrs::retrievability (time decay)',
+        uiElement: 'GET /api/data (build_data_json) / rocky due',
+        label: 'Time decay\nrecall_now = R × M (0.30–0.59)',
+        detail: 'As days pass since last_reviewed, retrievability R decays along (1 + elapsed / (9 * stability))^-1 until recall_now enters the stale band.',
+      },
+      {
+        from: 'fading_topic', to: 'known_topic',
+        flows: ['all', 'review'],
+        screen: 'rocky view (Review Queue -> Quiz top 5) / rocky quiz',
+        uiElement: 'POST /api/quiz/assess | POST /api/quiz/evaluate (score >= 0.65)',
+        label: 'Refresher pass\nR -> 1.0, stability++',
+        detail: 'Resets retrievability to 1.0, boosts stability proportionally to (1 - R), and restores classification to known.',
+      },
+      {
+        from: 'fading_topic', to: 'gap_topic',
+        flows: ['all', 'review'],
+        screen: 'rocky view (Quiz Modal) / rocky quiz',
+        uiElement: 'POST /api/quiz/assess | POST /api/quiz/evaluate (score < 0.40)',
+        label: 'Missed review\nmastery drops, stability × 0.3',
+        detail: 'Low recent score drags mastery down so recall_now = R × M drops below 0.30 even though last_reviewed is today.',
+      },
+      {
+        from: 'gap_topic', to: 'lesson_enriched',
+        flows: ['all', 'review'],
+        screen: 'rocky view (Topic Detail Panel -> Capture a study chat)',
+        uiElement: 'POST /api/lessons (ingest_lesson -> Teacher::enrich_topic_from_conversation)',
+        label: 'Capture study chat\nPOST /api/lessons',
+        detail: 'Validates node_id, persists raw conversation to lessons table, runs LLM enrichment to refine description and append deduplicated question_bank items.',
+      },
+      {
+        from: 'lesson_enriched', to: 'known_topic',
+        flows: ['all', 'review'],
+        screen: 'rocky view (Detail Panel -> Question Bank flip card)',
+        uiElement: 'bankScore() -> POST /api/quiz/assess (✓ / ★)',
+        label: 'Drill new bank cards\nscore ≥ 0.85',
+        detail: 'User drills newly captured study questions; high scores raise mastery and stability, moving the topic back to known.',
+      },
+      {
+        from: 'known_topic', to: 'recycle_bin',
+        flows: ['all', 'lifecycle'],
+        screen: 'rocky view (Topic Detail Panel)',
+        uiElement: '"🗑 Discard topic" button (panelDiscardClick -> POST /api/topic/discard)',
+        label: 'Soft-delete\nPOST /api/topic/discard',
+        detail: 'Sets discarded_at = now; hides node from Dashboard, Map, Queue, and Rocky IQ without destroying reviews or lessons.',
+      },
+      {
+        from: 'recycle_bin', to: 'known_topic',
+        flows: ['all', 'lifecycle'],
+        screen: 'rocky view (Recycle Bin)',
+        uiElement: '"Restore" button (POST /api/topic/restore -> Db::restore_node)',
+        label: 'Restore topic\nPOST /api/topic/restore',
+        detail: 'Clears discarded_at = NULL so the topic reappears in active views with all FSRS state, reviews, and lessons intact.',
+      },
+      {
+        from: 'recycle_bin', to: 'deleted_topic',
+        flows: ['all', 'lifecycle'],
+        screen: 'rocky view (Recycle Bin) / rocky delete-topic',
+        uiElement: '"Delete permanently" (POST /api/topic/delete -> Db::delete_node)',
+        label: 'Permanent delete\nFK CASCADE + Obsidian cleanup',
+        detail: 'Deletes row from nodes (cascading contexts, reviews, edges, lessons) and removes the corresponding Markdown note from pkg_dir.',
+      },
+      {
+        from: 'known_topic', to: 'synced_backup',
+        flows: ['all', 'lifecycle'],
+        screen: 'rocky export / rocky sync --push',
+        uiElement: 'Db::export_pkg_json -> sync::commit -> sync::push',
+        label: 'Backup & sync\npkg.json v2 + git push',
+        detail: 'Snapshots all nodes (including recycle bin), edges, reviews, lessons, and iq_snapshots atomically to pkg.json, commits to ~/.rocky git repo, and pushes.',
+      },
+      {
+        from: 'prompt_logged', to: 'prompt_rescored',
+        flows: ['all', 'promptiq'],
+        screen: '/rocky-promptiq / /rocky-review',
+        uiElement: 'rocky prompts --unscored -> rocky prompt-eval --id --score --feedback',
+        label: 'Agent LLM rescore\nset_llm_score(0..100)',
+        detail: 'Agent evaluates unscored prompts against the 100-point rubric, persists clamped llm_score + one-line feedback, and updates Dashboard PromptIQ.',
+      },
+    ];
+
+    const KEY_DEFS = {
+      id: 'Unique slugified node ID, pending_diff row ID, lesson ID (lesson-<ms>-<seq>), or prompt row ID.',
+      project_path: 'Canonical filesystem path of the git repository where the commit or prompt originated.',
+      commit_sha: 'Git commit SHA recorded by `rocky post-commit` in pending_diffs.',
+      commit_msg: 'Full git commit message queued alongside the diff for `/rocky-checkpoint`.',
+      queued_at: 'RFC3339 timestamp when the commit diff was enqueued into pending_diffs.',
+      topic: 'Human-readable topic title displayed across CLI, web UI, and Obsidian notes.',
+      kind: 'Node kind enum: `concept`, `pattern`, `implementation`, or `domain` (taxonomy skeleton).',
+      domain: 'Top-level engineering domain (e.g. Data, Systems, Security, Architecture) used for clustering and Obsidian folders.',
+      stability: 'FSRS stability S (days until retrievability decays to 90%), capped at 3650d.',
+      difficulty: 'FSRS difficulty D in [0.1, 0.9]; decreases on passes and increases on misses.',
+      review_count: 'Total number of quiz reviews recorded for this topic.',
+      encounter_count: 'Number of distinct commits/sessions where this topic was encountered.',
+      in_grace_period: 'True when review_count == 0 and topic is < 48h old; quizzable immediately but excluded from Rocky IQ decay.',
+      repos: 'Array of repository names where this topic has appeared (cross-project dedup invariant: repos ⊇ {repo}).',
+      question_bank: 'Array (shown as count here) of QuestionBankItem {question, answer, clue, asked_count} stored as JSON on nodes.',
+      discarded_at: 'NULL for active topics; RFC3339 timestamp when soft-deleted into the Recycle Bin.',
+      classification: 'Recall bucket from fsrs::classify(recall_now): `known` (>=0.60), `stale` (0.30–0.59), or `new` (<0.30).',
+      retrievability: 'FSRS time-decay probability R in [0.0, 1.0] computed from stability and days since last_reviewed.',
+      mastery: 'Mean of the last 3 review scores in [0.0, 1.0] (defaults to 0.50 before first review).',
+      recall_now: 'Effective recall score = retrievability × mastery; drives Review Queue ordering and Rocky IQ.',
+      last_reviewed: 'YYYY-MM-DD date of the most recent review used as the anchor for FSRS decay.',
+      node_id: 'Foreign key referencing nodes(id) ON DELETE CASCADE.',
+      source_agent: 'Coding/chat agent that produced the captured lesson (e.g. claude, chatgpt, agy).',
+      source_url: 'Validated http(s) URL linking back to the external study conversation.',
+      enrichment_summary: 'One-line takeaway extracted by Teacher::enrich_topic_from_conversation.',
+      added_questions: 'Number of deduplicated new questions appended to nodes.question_bank from this lesson.',
+      enriched_at: 'RFC3339 timestamp when Teacher enrichment completed for this lesson.',
+      deleted: 'Boolean confirmation returned after permanent deletion from SQLite and Obsidian pkg_dir.',
+      version: 'Schema version of pkg.json backup (v2 includes nodes, edges, reviews, lessons, iq_snapshots, session_state).',
+      exported_at: 'RFC3339 timestamp when Db::export_pkg_json wrote the atomic backup.',
+      nodes: 'Count of exported PKG nodes (active + soft-deleted) in pkg.json.',
+      edges: 'Count of exported concept relationship edges in pkg.json.',
+      reviews: 'Count of exported quiz review history rows in pkg.json.',
+      lessons: 'Count of exported captured study lessons in pkg.json.',
+      iq_snapshots: 'Count of daily Rocky IQ / PromptIQ historical snapshots in pkg.json.',
+      source: 'Agent source that logged the prompt (`agy`, `claude`, `opencode`, `cli`).',
+      heuristic_score: 'Instant 0–100 local heuristic score (Specificity 30 + Context 25 + Actionability 25 + Verification 20, penalty -20).',
+      llm_score: 'Agent-assigned 0–100 score from `/rocky-promptiq` (`rocky prompt-eval`), overriding heuristic_score in PromptIQ.',
+      feedback: 'Concise (<=160 char) coaching note calling out the prompt\'s weakest dimension.',
+      evaluated_at: 'Timestamp when the prompt was rescored via `rocky prompt-eval`.',
+    };
+
+    // =========================================================================
+    // INTERACTIVE ENGINE
+    // =========================================================================
+    document.getElementById('brandTitle').textContent = CONFIG.title;
+
+    function escapeHtml(str) {
+      return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    }
+
+    function renderCopyChip(text, extraClass = '') {
+      const safe = escapeHtml(text.trim());
+      return `<span class="copy-chip ${extraClass}" data-copy="${safe}" title="Click to copy · Shift+Click for prompt tray">${safe}</span>`;
+    }
+
+    function renderSplitTokens(raw, sepRegex, chipClass = '') {
+      return raw.split(sepRegex).map(part => {
+        if (!part.trim() || /^(\+|->|\/)$/.test(part.trim())) {
+          return `<span class="opacity-60">${escapeHtml(part)}</span>`;
+        }
+        return renderCopyChip(part.trim(), chipClass);
+      }).join('');
+    }
+
+    const copyToast = document.getElementById('copyToast');
+    const promptTray = document.getElementById('promptTray');
+    const promptTrayChips = document.getElementById('promptTrayChips');
+    const promptTrayItems = [];
+    let toastTimer = null;
+
+    function showToast(msg) {
+      copyToast.textContent = msg;
+      copyToast.classList.remove('hidden');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => copyToast.classList.add('hidden'), 1500);
+    }
+
+    function fallbackCopy(text) {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand('copy'); } catch (_) {}
+      document.body.removeChild(ta);
+    }
+
+    function copyText(text) {
+      if (navigator.clipboard && window.isSecureContext) {
+        navigator.clipboard.writeText(text).catch(() => fallbackCopy(text));
+      } else {
+        fallbackCopy(text);
+      }
+    }
+
+    function renderPromptTray() {
+      if (promptTrayItems.length === 0) {
+        promptTray.classList.add('hidden');
+        return;
+      }
+      promptTray.classList.remove('hidden');
+      promptTrayChips.innerHTML = promptTrayItems.map((t, idx) =>
+        `<button data-tray-idx="${idx}" title="Click to remove" class="px-2 py-0.5 rounded bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--primary)] hover:border-red-400">${escapeHtml(t)} ×</button>`
+      ).join('');
+    }
+
+    function handleCopyAction(text, el, shiftKey) {
+      if (shiftKey) {
+        if (!promptTrayItems.includes(text)) promptTrayItems.push(text);
+        renderPromptTray();
+        showToast(`Added to prompt tray: ${text}`);
+      } else {
+        copyText(text);
+        showToast(`Copied: ${text.length > 48 ? text.slice(0, 48) + '…' : text}`);
+      }
+      if (el) {
+        el.classList.add('copied-flash');
+        setTimeout(() => el.classList.remove('copied-flash'), 280);
+      }
+    }
+
+    promptTrayChips.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-tray-idx]');
+      if (!btn) return;
+      promptTrayItems.splice(Number(btn.dataset.trayIdx), 1);
+      renderPromptTray();
+    });
+    document.getElementById('promptTrayCopyBtn').addEventListener('click', () => {
+      copyText(promptTrayItems.map(t => '`' + t + '`').join(', '));
+      showToast(`Copied ${promptTrayItems.length} terms`);
+    });
+    document.getElementById('promptTrayClearBtn').addEventListener('click', () => {
+      promptTrayItems.length = 0;
+      renderPromptTray();
+    });
+
+    function renderJsonWithTooltips(obj) {
+      const raw = escapeHtml(JSON.stringify(obj, null, 2));
+      return raw.replace(/^(\s*)&quot;([^&]+)&quot;:/gm, (m, indent, key) =>
+        `${indent}<span class="json-key" data-key="${key}" data-copy="${key}">&quot;${key}&quot;</span>:`
+      );
+    }
+
+    const keyTooltip = document.getElementById('keyTooltip');
+    const keyTooltipName = document.getElementById('keyTooltipName');
+    const keyTooltipDesc = document.getElementById('keyTooltipDesc');
+
+    document.addEventListener('mouseover', (e) => {
+      const el = e.target.closest('.json-key');
+      if (!el) return;
+      const k = el.dataset.key;
+      const def = KEY_DEFS[k];
+      if (!def) return;
+      keyTooltipName.textContent = k;
+      keyTooltipDesc.textContent = def;
+      keyTooltip.classList.remove('hidden');
+    });
+    document.addEventListener('mousemove', (e) => {
+      if (keyTooltip.classList.contains('hidden')) return;
+      const pad = 14, tw = keyTooltip.offsetWidth || 260, th = keyTooltip.offsetHeight || 60;
+      let left = e.clientX + pad, top = e.clientY + pad;
+      if (left + tw > window.innerWidth - 8) left = e.clientX - tw - pad;
+      if (top + th > window.innerHeight - 8) top = e.clientY - th - pad;
+      keyTooltip.style.left = left + 'px';
+      keyTooltip.style.top = top + 'px';
+    });
+    document.addEventListener('mouseout', (e) => {
+      if (e.target.closest('.json-key')) keyTooltip.classList.add('hidden');
+    });
+
+    const world = document.getElementById('world');
+    const viewport = document.getElementById('viewport');
+    const nodesLayer = document.getElementById('nodesLayer');
+    const edgesSvg = document.getElementById('edgesSvg');
+    const inspectorBody = document.getElementById('inspectorBody');
+    const flowButtonsEl = document.getElementById('flowButtons');
+
+    let scale = 0.65, panX = 24, panY = 24;
+    let activeFlow = 'all';
+    let selectedId = null;
+
+    function renderFlowButtons() {
+      flowButtonsEl.innerHTML = CONFIG.flows.map(f => {
+        const on = f.id === activeFlow;
+        return `<button data-flow="${f.id}" class="flow-btn px-2.5 py-1 rounded border border-[var(--border)] ${on ? 'bg-[var(--primary)] text-[var(--primary-foreground)] font-semibold' : 'text-[var(--foreground)]'}">${escapeHtml(f.label)}</button>`;
+      }).join('');
+    }
+    flowButtonsEl.addEventListener('click', (e) => {
+      const btn = e.target.closest('.flow-btn');
+      if (!btn) return;
+      activeFlow = btn.dataset.flow;
+      renderFlowButtons();
+      renderAll();
+    });
+
+    function updateTransform() { world.style.transform = `translate(${panX}px, ${panY}px) scale(${scale})`; }
+
+    function renderNodes() {
+      nodesLayer.innerHTML = '';
+      STATES.forEach(s => {
+        const visible = s.flows.includes(activeFlow);
+        const card = document.createElement('div');
+        card.className = `node-card pointer-events-auto rounded-xl border bg-[var(--card)] p-3 shadow-sm cursor-grab active:cursor-grabbing ${
+          selectedId === s.id ? 'border-[var(--primary)] ring-2 ring-[var(--primary)]/30' : 'border-[var(--card-border)]'
+        } ${visible ? 'opacity-100' : 'opacity-20'}`;
+        card.style.left = s.x + 'px';
+        card.style.top = s.y + 'px';
+        card.innerHTML = `
+          <div class="flex items-center justify-between gap-2 pb-1.5 mb-2 border-b border-[var(--border)]">
+            <span class="node-title font-bold text-xs text-[var(--primary)]">${escapeHtml(s.title)}</span>
+            <button class="copy-chip text-[10px] font-mono text-[var(--muted-foreground)] px-1.5 py-0.5 rounded border border-[var(--border)]" data-copy-json="${s.id}" title="Copy state JSON schema">Copy JSON</button>
+          </div>
+          <div class="node-store text-[11px] text-[var(--muted-foreground)] mb-1.5 leading-snug">${renderSplitTokens(s.store, /(\s*\+\s*|\s*->\s*)/)}</div>
+          <pre class="p-2 rounded bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]">${renderJsonWithTooltips(s.json)}</pre>
+        `;
+        card.addEventListener('mousedown', (e) => {
+          if (e.button !== 0) return;
+          if (e.target.closest('.json-key, .copy-chip, [data-copy-json]')) { e.stopPropagation(); return; }
+          e.stopPropagation();
+          dragNode = { state: s, cardEl: card, startClientX: e.clientX, startClientY: e.clientY, origX: s.x, origY: s.y, moved: false };
+        });
+        card.addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (suppressCardClick) return;
+          selectedId = s.id;
+          showNodeInspector(s);
+          renderAll();
+        });
+        nodesLayer.appendChild(card);
+      });
+    }
+
+    function getCardCenter(id) {
+      const s = STATES.find(x => x.id === id);
+      const el = [...nodesLayer.children].find(c => c.querySelector('.node-title')?.textContent === s.title);
+      const w = el ? el.offsetWidth : 320, h = el ? el.offsetHeight : 220;
+      return { x: s.x, y: s.y, w, h, cx: s.x + w / 2, cy: s.y + h / 2 };
+    }
+
+    function anchorPoint(box, target) {
+      const dx = target.cx - box.cx, dy = target.cy - box.cy;
+      if (Math.abs(dx) > Math.abs(dy)) return dx > 0 ? { x: box.x + box.w, y: box.cy } : { x: box.x, y: box.cy };
+      return dy > 0 ? { x: box.cx, y: box.y + box.h } : { x: box.cx, y: box.y };
+    }
+
+    function renderEdges() {
+      const defs = edgesSvg.querySelector('defs').outerHTML;
+      edgesSvg.innerHTML = defs;
+      EDGES.forEach((e, idx) => {
+        const a = getCardCenter(e.from), b = getCardCenter(e.to);
+        const p1 = anchorPoint(a, b), p2 = anchorPoint(b, a);
+        const mx = (p1.x + p2.x) / 2, my = (p1.y + p2.y) / 2;
+        const dx = p2.x - p1.x, dy = p2.y - p1.y;
+        const c1x = p1.x + (Math.abs(dx) > Math.abs(dy) ? dx * 0.4 : 0);
+        const c1y = p1.y + (Math.abs(dx) > Math.abs(dy) ? 0 : dy * 0.4);
+        const c2x = p2.x - (Math.abs(dx) > Math.abs(dy) ? dx * 0.4 : 0);
+        const c2y = p2.y - (Math.abs(dx) > Math.abs(dy) ? 0 : dy * 0.4);
+
+        const active = e.flows.includes(activeFlow);
+        const isSel = selectedId === `edge-${idx}` || selectedId === e.from || selectedId === e.to;
+        const color = isSel ? 'var(--primary)' : 'var(--muted-foreground)';
+        const op = active ? (isSel ? '1' : '0.65') : '0.12';
+
+        const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+        g.setAttribute('opacity', op);
+        g.style.cursor = 'pointer';
+
+        const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        path.setAttribute('d', `M ${p1.x} ${p1.y} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${p2.x} ${p2.y}`);
+        path.setAttribute('fill', 'none');
+        path.setAttribute('stroke', color);
+        path.setAttribute('stroke-width', isSel ? '2.8' : '1.8');
+        path.setAttribute('marker-end', 'url(#arrow)');
+        path.style.color = color;
+        g.appendChild(path);
+
+        const lines = e.label.split('\n');
+        const labelW = Math.max(...lines.map(l => l.length)) * 6.4 + 16;
+        const labelH = lines.length * 14 + 10;
+        const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+        rect.setAttribute('x', mx - labelW / 2);
+        rect.setAttribute('y', my - labelH / 2);
+        rect.setAttribute('width', labelW);
+        rect.setAttribute('height', labelH);
+        rect.setAttribute('rx', '6');
+        rect.setAttribute('fill', 'var(--card)');
+        rect.setAttribute('stroke', isSel ? 'var(--primary)' : 'var(--border)');
+        g.appendChild(rect);
+
+        lines.forEach((ln, li) => {
+          const txt = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+          txt.setAttribute('x', mx);
+          txt.setAttribute('y', my - labelH / 2 + 15 + li * 14);
+          txt.setAttribute('text-anchor', 'middle');
+          txt.setAttribute('font-size', '11');
+          txt.setAttribute('font-weight', li === 0 ? '600' : '400');
+          txt.setAttribute('fill', li === 0 ? 'var(--foreground)' : 'var(--muted-foreground)');
+          txt.textContent = ln;
+          g.appendChild(txt);
+        });
+
+        g.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          selectedId = `edge-${idx}`;
+          showEdgeInspector(e);
+          renderAll();
+        });
+        edgesSvg.appendChild(g);
+      });
+    }
+
+    function showNodeInspector(s, highlightKey = null) {
+      setInspectorVisible(true);
+      const incoming = EDGES.filter(e => e.to === s.id).map(e =>
+        `<li class="leading-relaxed">• ${renderCopyChip(e.from, 'font-mono text-[11px]')} → ${renderSplitTokens(e.screen, /(\s*\/\s*|\s*->\s*)/, 'font-semibold text-[var(--foreground)]')} (${renderCopyChip(e.uiElement, 'font-mono text-[var(--primary)]')})</li>`
+      ).join('');
+      const outgoing = EDGES.filter(e => e.from === s.id).map(e =>
+        `<li class="leading-relaxed">• ${renderSplitTokens(e.screen, /(\s*\/\s*|\s*->\s*)/, 'font-semibold text-[var(--foreground)]')} (${renderCopyChip(e.uiElement, 'font-mono text-[var(--primary)]')}) → ${renderCopyChip(e.to, 'font-mono text-[11px]')}</li>`
+      ).join('');
+      const fieldDefs = Object.keys(s.json).map(k => {
+        const isHi = highlightKey === k;
+        return `<div data-def-key="${k}" class="p-2 rounded border ${isHi ? 'border-[var(--primary)] bg-[var(--primary)]/10' : 'border-[var(--border)] bg-[var(--background)]'}">
+          <div class="font-mono font-bold text-[var(--primary)]">${renderCopyChip(k, 'font-mono font-bold text-[var(--primary)]')}</div>
+          <div class="text-[var(--muted-foreground)] mt-0.5">${escapeHtml(KEY_DEFS[k] || 'Metadata field')}</div>
+        </div>`;
+      }).join('');
+      inspectorBody.innerHTML = `
+        <div class="flex items-start justify-between gap-2">
+          <div class="inspector-title font-bold text-sm text-[var(--primary)]">${renderCopyChip(s.title, 'font-bold text-[var(--primary)]')}</div>
+          <button class="copy-chip shrink-0 text-[10px] font-mono text-[var(--muted-foreground)] px-1.5 py-0.5 rounded border border-[var(--border)]" data-copy-json="${s.id}" title="Copy full JSON schema">Copy JSON</button>
+        </div>
+        <div class="text-[var(--muted-foreground)]">${renderSplitTokens(s.store, /(\s*\+\s*|\s*->\s*)/, 'font-mono text-[11px]')}</div>
+        <pre class="p-2 rounded bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)] whitespace-pre-wrap break-words">${renderJsonWithTooltips(s.json)}</pre>
+        <div class="font-semibold text-[var(--foreground)] pt-1">Key Definitions <span class="font-normal text-[10px] text-[var(--muted-foreground)]">(click any key to copy)</span></div>
+        <div class="space-y-1.5">${fieldDefs}</div>
+        ${incoming ? `<div class="font-semibold text-[var(--foreground)] pt-1">Incoming Transitions</div><ul class="space-y-1">${incoming}</ul>` : ''}
+        ${outgoing ? `<div class="font-semibold text-[var(--foreground)] pt-1">Outgoing Transitions</div><ul class="space-y-1">${outgoing}</ul>` : ''}
+      `;
+      if (highlightKey) inspectorBody.querySelector(`[data-def-key="${highlightKey}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+
+    function showEdgeInspector(e) {
+      setInspectorVisible(true);
+      const summaryCopy = `${e.screen} — ${e.uiElement} (${e.from} -> ${e.to})`;
+      inspectorBody.innerHTML = `
+        <div class="flex items-start justify-between gap-2">
+          <div class="inspector-title font-bold text-sm text-[var(--primary)]">${escapeHtml(`${e.from} → ${e.to}`)}</div>
+          <button class="copy-chip shrink-0 text-[10px] font-mono text-[var(--muted-foreground)] px-1.5 py-0.5 rounded border border-[var(--border)]" data-copy="${escapeHtml(summaryCopy)}" title="Copy transition summary">Copy transition</button>
+        </div>
+        <div class="p-2 rounded border border-[var(--border)] bg-[var(--background)] space-y-1">
+          <div class="text-[10px] uppercase tracking-wider text-[var(--muted-foreground)] font-semibold">Initiated On Screen / CLI</div>
+          <div class="font-semibold text-[var(--foreground)]">${renderSplitTokens(e.screen, /(\s*\/\s*|\s*->\s*)/, 'font-semibold text-[var(--foreground)]')}</div>
+        </div>
+        <div class="p-2 rounded border border-[var(--border)] bg-[var(--background)] space-y-1">
+          <div class="text-[10px] uppercase tracking-wider text-[var(--muted-foreground)] font-semibold">Trigger / UI Element</div>
+          <div class="font-mono text-[var(--primary)]">${renderCopyChip(e.uiElement, 'font-mono text-[var(--primary)]')}</div>
+        </div>
+        <div class="p-2 rounded border border-[var(--border)] bg-[var(--background)] space-y-1">
+          <div class="text-[10px] uppercase tracking-wider text-[var(--muted-foreground)] font-semibold">Metadata &amp; Side Effects</div>
+          <div class="text-[var(--muted-foreground)] leading-relaxed">${escapeHtml(e.detail)}</div>
+        </div>
+      `;
+    }
+
+    const inspectorEl = document.getElementById('inspector');
+    const inspectorResizer = document.getElementById('inspectorResizer');
+    const toggleInspectorBtn = document.getElementById('toggleInspectorBtn');
+    const hideInspectorBtn = document.getElementById('hideInspectorBtn');
+    const expandInspectorBtn = document.getElementById('expandInspectorBtn');
+    const dockInspectorBtn = document.getElementById('dockInspectorBtn');
+    const canvasFontLabel = document.getElementById('canvasFontLabel');
+
+    let canvasFontSize = 11, inspectorFontSize = 12;
+    let inspectorVisible = true, inspectorExpanded = false, inspectorWidth = 350, inspectorOnLeft = true;
+
+    const DOCK_RIGHT_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="15" y1="3" x2="15" y2="21"/></svg>`;
+    const DOCK_LEFT_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/></svg>`;
+    const EXPAND_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>`;
+    const CONTRACT_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/></svg>`;
+
+    function setCanvasFontSize(px) {
+      canvasFontSize = Math.min(20, Math.max(9, px));
+      document.documentElement.style.setProperty('--canvas-font-size', canvasFontSize + 'px');
+      canvasFontLabel.textContent = canvasFontSize + 'px';
+      requestAnimationFrame(renderEdges);
+    }
+    function setInspectorFontSize(px) {
+      inspectorFontSize = Math.min(22, Math.max(10, px));
+      document.documentElement.style.setProperty('--inspector-font-size', inspectorFontSize + 'px');
+    }
+    document.getElementById('canvasFontDown').addEventListener('click', () => setCanvasFontSize(canvasFontSize - 1));
+    document.getElementById('canvasFontUp').addEventListener('click', () => setCanvasFontSize(canvasFontSize + 1));
+    document.getElementById('inspectorFontDown').addEventListener('click', () => setInspectorFontSize(inspectorFontSize - 1));
+    document.getElementById('inspectorFontUp').addEventListener('click', () => setInspectorFontSize(inspectorFontSize + 1));
+
+    function applyInspectorDock() {
+      inspectorEl.style.order = inspectorOnLeft ? '0' : '4';
+      inspectorResizer.style.order = inspectorOnLeft ? '1' : '3';
+      inspectorEl.classList.toggle('border-r', inspectorOnLeft);
+      inspectorEl.classList.toggle('border-l', !inspectorOnLeft);
+      dockInspectorBtn.innerHTML = inspectorOnLeft ? DOCK_RIGHT_SVG : DOCK_LEFT_SVG;
+      dockInspectorBtn.title = inspectorOnLeft ? 'Dock Inspector Right' : 'Dock Inspector Left';
+    }
+    function updateExpandIcon() {
+      expandInspectorBtn.innerHTML = inspectorExpanded ? CONTRACT_SVG : EXPAND_SVG;
+      expandInspectorBtn.title = inspectorExpanded ? 'Contract Inspector' : 'Expand Inspector';
+    }
+    function setInspectorVisible(vis) {
+      inspectorVisible = vis;
+      inspectorEl.style.display = vis ? 'flex' : 'none';
+      inspectorResizer.style.display = vis ? 'block' : 'none';
+      toggleInspectorBtn.textContent = vis ? 'Hide Inspector' : 'Show Inspector';
+    }
+
+    toggleInspectorBtn.addEventListener('click', () => setInspectorVisible(!inspectorVisible));
+    hideInspectorBtn.addEventListener('click', () => setInspectorVisible(false));
+    dockInspectorBtn.addEventListener('click', () => { inspectorOnLeft = !inspectorOnLeft; applyInspectorDock(); });
+    expandInspectorBtn.addEventListener('click', () => {
+      inspectorExpanded = !inspectorExpanded;
+      inspectorWidth = inspectorExpanded ? 540 : 350;
+      inspectorEl.style.width = inspectorWidth + 'px';
+      updateExpandIcon();
+    });
+
+    let resizingInspector = false;
+    inspectorResizer.addEventListener('mousedown', (e) => { e.preventDefault(); resizingInspector = true; });
+    window.addEventListener('mousemove', (e) => {
+      if (!resizingInspector) return;
+      const raw = inspectorOnLeft ? e.clientX : (window.innerWidth - e.clientX);
+      inspectorWidth = Math.min(720, Math.max(240, raw));
+      inspectorEl.style.width = inspectorWidth + 'px';
+      inspectorExpanded = inspectorWidth >= 460;
+      updateExpandIcon();
+    });
+    window.addEventListener('mouseup', () => { resizingInspector = false; });
+
+    document.addEventListener('click', (e) => {
+      const jsonBtn = e.target.closest('[data-copy-json]');
+      if (jsonBtn) {
+        e.stopPropagation();
+        const st = STATES.find(x => x.id === jsonBtn.dataset.copyJson);
+        if (st) {
+          copyText(JSON.stringify(st.json, null, 2));
+          showToast(`Copied JSON schema: ${st.title}`);
+          jsonBtn.classList.add('copied-flash');
+          setTimeout(() => jsonBtn.classList.remove('copied-flash'), 280);
+        }
+        return;
+      }
+      const keyEl = e.target.closest('.json-key');
+      if (keyEl) {
+        e.stopPropagation();
+        const k = keyEl.dataset.key;
+        handleCopyAction(k, keyEl, e.shiftKey);
+        const cardEl = keyEl.closest('.node-card');
+        if (cardEl) {
+          const title = cardEl.querySelector('.node-title')?.textContent;
+          const st = STATES.find(x => x.title === title);
+          if (st) { selectedId = st.id; showNodeInspector(st, k); renderAll(); }
+        } else {
+          inspectorBody.querySelector(`[data-def-key="${k}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+        return;
+      }
+      const chipEl = e.target.closest('.copy-chip[data-copy]');
+      if (chipEl) {
+        e.stopPropagation();
+        handleCopyAction(chipEl.dataset.copy, chipEl, e.shiftKey);
+      }
+    });
+
+    function renderAll() { renderNodes(); requestAnimationFrame(renderEdges); }
+
+    document.getElementById('resetView').addEventListener('click', () => { scale = 0.65; panX = 24; panY = 24; updateTransform(); });
+
+    let dragging = false, startX = 0, startY = 0, dragNode = null, suppressCardClick = false;
+    viewport.addEventListener('mousedown', (e) => { if (dragNode) return; dragging = true; startX = e.clientX - panX; startY = e.clientY - panY; });
+    window.addEventListener('mousemove', (e) => {
+      if (dragNode) {
+        const dx = e.clientX - dragNode.startClientX, dy = e.clientY - dragNode.startClientY;
+        if (Math.hypot(dx, dy) > 4) dragNode.moved = true;
+        dragNode.state.x = Math.max(0, dragNode.origX + dx / scale);
+        dragNode.state.y = Math.max(0, dragNode.origY + dy / scale);
+        dragNode.cardEl.style.left = dragNode.state.x + 'px';
+        dragNode.cardEl.style.top = dragNode.state.y + 'px';
+        renderEdges();
+        return;
+      }
+      if (!dragging) return;
+      panX = e.clientX - startX; panY = e.clientY - startY; updateTransform();
+    });
+    window.addEventListener('mouseup', () => {
+      if (dragNode) {
+        if (dragNode.moved) { suppressCardClick = true; setTimeout(() => { suppressCardClick = false; }, 50); }
+        dragNode = null;
+      }
+      dragging = false;
+    });
+    viewport.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      scale = Math.min(1.6, Math.max(0.32, scale * (e.deltaY < 0 ? 1.08 : 0.92)));
+      updateTransform();
+    }, { passive: false });
+    viewport.addEventListener('click', () => { selectedId = null; renderAll(); });
+
+    window.addEventListener('themechange', renderAll);
+    renderFlowButtons();
+    applyInspectorDock();
+    updateExpandIcon();
+    updateTransform();
+    renderAll();
+  </script>
+</body>
+</html>
