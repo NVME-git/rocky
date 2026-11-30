@@ -36,7 +36,7 @@ Run these steps in order. Stop and report if any step fails.
    ```bash
    rocky checkpoint diff
    ```
-   JSON with `pending_count` and `commits[]` (`sha`, `subject`, `message`,
+   JSON with `pending_count` and `commits[]` (`id`, `sha`, `subject`, `message`,
    `diff`). An empty queue is no longer a stop condition — proceed to the
    conversation pass in step 4. Only stop early if *both* the queue is empty
    AND the conversation pass yields no candidates (reported at step 8).

@@ -7,7 +7,7 @@ The web UI now has a 🎤 button next to the answer textarea. Hold it, speak you
 ## Setup — one line
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/NVME-git/rocky/main/scripts/install-whisper.sh | sh
+curl -fsSL https://raw.githubusercontent.com/NVME-git/rocky/main/scripts/install-whisper.sh | bash
 ```
 
 The installer:
@@ -33,16 +33,16 @@ provider        = "browser"
 browser_consent = true
 ```
 
-## What ships in v0.2
+## What ships today
 
 - Web UI mic button (push-to-hold, WAV encoded client-side at 16 kHz mono)
+- `rocky quiz --voice` — hands-free CLI quiz session using OS TTS (`say` / `espeak-ng` / `spd-say`), `rec`/`arecord` mic capture, and local `whisper.cpp`
 - POST `/api/transcribe` endpoint that calls the configured STT provider
 - `whisper.cpp` subprocess invocation with clear errors when the binary or model is missing (the web UI surfaces an inline link to the installer)
 - One-line installer (`scripts/install-whisper.sh`)
 
 ## What's planned for later
 
-- `rocky quiz --voice` — fully hands-free CLI session: Rocky speaks the question via OS TTS, captures your answer with `cpal` + `webrtc-vad` (700ms silence ends an utterance), evaluates, repeats
 - In-binary `whisper-rs` build (`cargo install --features voice`) for users who want one binary, no PATH dependency
 - Real-time streaming transcription (Pattern C in [ADR 0006](https://github.com/NVME-git/rocky/blob/main/docs/decisions/0006-voice-architecture.md))
 

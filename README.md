@@ -51,7 +51,7 @@ That's it. Rocky's primary mode runs as **skills inside your coding agent** (**A
 
 Don't have Rust? Use the one-liner above, get Rust from [rustup.rs](https://rustup.rs) (~2 min), or download a prebuilt binary from [Releases](https://github.com/NVME-git/rocky/releases).
 
-For the standalone-CLI flow (Ollama or Anthropic API key), see [Installation → Alternative workflows](https://nvme-git.github.io/rocky) in the docs.
+For the standalone-CLI flow (Ollama or Anthropic API key), see [Installation → Alternative workflows](https://nvme-git.github.io/rocky/installation/) in the docs.
 
 ---
 
@@ -96,7 +96,7 @@ For **CI / automation**, prefer the underlying skills directly: call `/rocky-che
 
 ## Demo
 
-A walkthrough video and a hosted example PKG are on the [Demo page](https://nvme-git.github.io/rocky) — click into the example before installing to feel the UI.
+A walkthrough video and a hosted example PKG are on the [Demo page](https://nvme-git.github.io/rocky/demo/) — click into the example before installing to feel the UI.
 
 ---
 
@@ -120,7 +120,7 @@ git clone https://github.com/you/rocky-pkg.git ~/.rocky
 rocky restore
 ```
 
-Full setup in [Sync & Backup](https://nvme-git.github.io/rocky).
+Full setup in [Sync & Backup](https://nvme-git.github.io/rocky/sync-and-backup/).
 
 ---
 
@@ -129,10 +129,10 @@ Full setup in [Sync & Backup](https://nvme-git.github.io/rocky).
 Push-to-talk on the answer textarea in `rocky view`. Default backend is local `whisper.cpp` — nothing leaves the machine.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/NVME-git/rocky/main/scripts/install-whisper.sh | sh
+curl -fsSL https://raw.githubusercontent.com/NVME-git/rocky/main/scripts/install-whisper.sh | bash
 ```
 
-Optional browser STT (Web Speech API) is opt-in and gated by `privacy.strict`. See [Voice](https://nvme-git.github.io/rocky).
+Optional browser STT (Web Speech API) is opt-in and gated by `privacy.strict`. See [Voice](https://nvme-git.github.io/rocky/voice/).
 
 ---
 

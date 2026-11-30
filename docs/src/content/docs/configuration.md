@@ -176,24 +176,25 @@ Use a days-based cooldown if you want variety. Use `"off"` (default) to always s
 
 ---
 
-## Claude Code integration
+## Agent integration (AGY, Claude Code, OpenCode)
 
-The recommended setup wires Rocky's two skills, the prompt-logging hook, and the queue-mode git hook in one shot:
+The recommended setup wires all five skills, the prompt-logging hook, and the queue-mode git hook in one shot:
 
 ```bash
-rocky install claude-all
-rocky uninstall claude-all
+rocky install all
+rocky uninstall all
 ```
 
-After install, type `/rocky-checkpoint` in any Claude session to extract topics into the PKG, `/rocky-quiz` to drill the weakest, or `/rocky-backfill` to seed the PKG from a project's existing git history with generic question banks. All three skills operate on the global PKG (cross-project dedup via `repos[]`).
+After install, type `/rocky-review` at the end of a session (runs `/rocky-checkpoint` + `/rocky-promptiq`), `/rocky-quiz` to drill the weakest topics, or `/rocky-backfill` to seed the PKG from a project's existing git history with generic question banks. All skills operate on the global PKG (cross-project dedup via `repos[]`).
 
 If you want pieces:
 
 | Command | What it installs |
 |---|---|
-| `rocky install skills` | `~/.claude/skills/{rocky-checkpoint,rocky-quiz,rocky-backfill,rocky-promptiq}/SKILL.md` |
-| `rocky install claude` | Just the prompt-logging entry in `~/.claude/settings.json` |
-| `rocky install stop`   | Legacy: Stop hook → Ollama auto-extract on every Claude turn |
+| `rocky install skills` | All 5 skills (`rocky-checkpoint`, `rocky-quiz`, `rocky-backfill`, `rocky-promptiq`, `rocky-review`) to detected agent skill dirs |
+| `rocky install hook` | Prompt-logging hook in `~/.gemini/config/hooks.json` and/or `~/.claude/settings.json` |
+| `rocky install git` | Queue-mode `post-commit` hook (`rocky post-commit`) in the current repo |
+| `rocky install prompt` | `.rocky-project` marker to opt this repo into prompt logging |
 
 ---
 

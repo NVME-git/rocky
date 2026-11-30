@@ -20,9 +20,9 @@ you're judging the user's input, not the model's output.
 | Dimension | What earns points | Weight |
 |---|---|---|
 | **Specificity** | Names files, functions, libraries, frameworks. Concrete nouns. | 30 |
-| **Context** | References to current state ("the X currently does Y"), constraints, why-now. | 20 |
-| **Actionability** | Imperative verb + concrete object + clear deliverable. | 20 |
-| **Verification** | Mentions tests, edge cases, error handling, acceptance criteria. | 15 |
+| **Context** | References to current state ("the X currently does Y"), constraints, why-now. | 25 |
+| **Actionability** | Imperative verb + concrete object + clear deliverable. | 25 |
+| **Verification** | Mentions tests, edge cases, error handling, acceptance criteria. | 20 |
 | **Anti-patterns** (penalty) | Vague phrasing without follow-up: "build me X", "fix it", "make it work". | -20 |
 
 Examples to anchor your scale:
@@ -42,7 +42,7 @@ Examples to anchor your scale:
    at the current agent conversation transcript (or recent user prompts in the session)
    and log any substantive user prompts directly via:
    ```bash
-   rocky prompt --source agy --log "<prompt text>"
+   rocky prompt --source <agy|claude|opencode> --log "<prompt text>"
    ```
    Then re-query `rocky prompts --unscored --since-days 7`.
 

@@ -31,9 +31,9 @@ even though they "just reviewed it."
    ```bash
    rocky due --limit 3
    ```
-   Each item has `topic`, `description`, `domain`, `repos[]`, `retrievability`,
-   `mastery`, `recall_now`, `classification`, `question_bank`,
-   `recent_reviews`. Empty PKG → tell user, stop.
+   Each item has `topic`, `description`, `domain`, `repos[]`, `contexts`,
+   `retrievability`, `mastery`, `recall_now`, `classification`,
+   `question_bank`. Empty PKG → tell user, stop.
 
    If the user named a specific topic, use `rocky topic "<name>"` instead.
 

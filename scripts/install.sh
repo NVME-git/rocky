@@ -84,22 +84,27 @@ if ! download "$BASE_URL/$ARTIFACT" "$TMP_DIR/$ARTIFACT"; then
   err "Failed to download $BASE_URL/$ARTIFACT (if no release binary exists yet for your platform, run: cargo install --git https://github.com/$REPO)"
 fi
 
-if download "$BASE_URL/$ARTIFACT.sha256" "$TMP_DIR/$ARTIFACT.sha256" 2>/dev/null; then
+if [ "${ROCKY_SKIP_VERIFY:-0}" != "1" ]; then
+  if ! download "$BASE_URL/$ARTIFACT.sha256" "$TMP_DIR/$ARTIFACT.sha256" 2>/dev/null; then
+    err "Failed to download $BASE_URL/$ARTIFACT.sha256 (set ROCKY_SKIP_VERIFY=1 to bypass checksum verification)"
+  fi
   info "Verifying SHA-256 checksum..."
-  (
-    cd "$TMP_DIR"
-    if command -v sha256sum >/dev/null 2>&1; then
-      sha256sum -c "$ARTIFACT.sha256" >/dev/null 2>&1 || err "SHA-256 checksum verification failed!"
-    elif command -v shasum >/dev/null 2>&1; then
-      shasum -a 256 -c "$ARTIFACT.sha256" >/dev/null 2>&1 || err "SHA-256 checksum verification failed!"
-    fi
-  )
-  say "SHA-256 checksum verified"
+  if command -v sha256sum >/dev/null 2>&1; then
+    (cd "$TMP_DIR" && sha256sum -c "$ARTIFACT.sha256" >/dev/null 2>&1) || err "SHA-256 checksum verification failed!"
+    say "SHA-256 checksum verified"
+  elif command -v shasum >/dev/null 2>&1; then
+    (cd "$TMP_DIR" && shasum -a 256 -c "$ARTIFACT.sha256" >/dev/null 2>&1) || err "SHA-256 checksum verification failed!"
+    say "SHA-256 checksum verified"
+  else
+    err "Neither 'sha256sum' nor 'shasum' found — cannot verify SHA-256 checksum (set ROCKY_SKIP_VERIFY=1 to bypass)"
+  fi
 fi
 
 mkdir -p "$INSTALL_DIR"
 chmod +x "$TMP_DIR/$ARTIFACT"
-mv "$TMP_DIR/$ARTIFACT" "$INSTALL_DIR/rocky"
+cp "$TMP_DIR/$ARTIFACT" "$INSTALL_DIR/.rocky.tmp.$$"
+chmod +x "$INSTALL_DIR/.rocky.tmp.$$"
+mv "$INSTALL_DIR/.rocky.tmp.$$" "$INSTALL_DIR/rocky"
 
 say "Installed rocky to $INSTALL_DIR/rocky"
 

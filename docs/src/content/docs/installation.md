@@ -106,15 +106,15 @@ You're ready. Head to **Quick Start** for your first session.
 :::details Alternative workflows (standalone CLI without an agent)
 These are for when you want Rocky to run outside an agent session — say, a plain `git commit` triggers `rocky diff`, or you run `rocky quiz` from a terminal without Claude Code open. Rocky needs its own LLM provider to do this.
 
-### Plain git post-commit hook
+### Queue-mode git post-commit hook
 
-Skip the queue mode and have `rocky diff` run directly after each commit:
+Install only the fast queue-mode git hook (`rocky post-commit`, which queues commit diffs for `/rocky-checkpoint` or `rocky diff`):
 
 ```bash
 rocky install        # or: rocky install git
 ```
 
-Requires a provider configured below.
+To run standalone extraction directly on the latest commit without an agent, run `rocky diff` after configuring a provider below.
 
 ### Provider option A: Ollama (free, runs locally)
 
@@ -150,14 +150,6 @@ export ANTHROPIC_API_KEY=sk-ant-your-key-here
 ```
 
 Or create a `.env` file in your project directory.
-
-### Legacy: per-turn Stop hook
-
-```bash
-rocky install stop
-```
-
-Auto-extraction on every Claude turn via Ollama. Not wired by `claude-all` — the per-turn latency was a real complaint — but available as opt-in.
 
 > Coming from a Rocky version that wrote `~/.rocky/.rocky.toml`? It auto-migrates on first run.
 

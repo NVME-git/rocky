@@ -36,9 +36,9 @@ That's the kind of question that separates someone who read the docs from someon
 
 Rocky's primary mode is alongside your AI agent. When Claude Code is doing the work, Rocky watches what got built, extracts the topics that live in the changes, and turns each one into a question you'll need to be able to answer for the system you now own.
 
-### With your AI agent (Claude Code)
+### With your AI agent (AGY, Claude Code, or OpenCode)
 
-This is the canonical Rocky workflow. After `rocky install claude`, the agent picks up five skills it can invoke at the right moments — no separate Ollama call, no per-prompt logging in the critical path:
+This is the canonical Rocky workflow. After `rocky install all`, your agent picks up five skills it can invoke at the right moments — no separate Ollama call, no per-prompt LLM calls in the critical path:
 
 - **`/rocky-review` — the default** — umbrella skill that runs `/rocky-checkpoint` and `/rocky-promptiq` back-to-back at the end of a session, then prints a single fused summary. Use this unless you need one of the underlying skills on its own.
 - `/rocky-checkpoint` — extract topics from recent commits + the conversation. Called by `/rocky-review`, but invoke directly from CI / automation so a failure stays isolated to one queue.
@@ -47,10 +47,10 @@ This is the canonical Rocky workflow. After `rocky install claude`, the agent pi
 - `/rocky-promptiq` — re-evaluates your recent prompts and produces a PromptIQ score with feedback. Also called by `/rocky-review`; suitable for a slower CI cadence (weekly, etc.).
 
 ```bash
-rocky install claude     # one-time: drops the skills into ~/.claude/skills/
+rocky install all        # one-time: installs git queue hook, prompt hook, and all 5 skills
 # ... work normally with the agent ...
-# inside Claude: /rocky-review  (at end of session — runs checkpoint + promptiq)
-#                /rocky-quiz    (any time — drill weakest topics)
+# inside your agent: /rocky-review  (at end of session — runs checkpoint + promptiq)
+#                    /rocky-quiz    (any time — drill weakest topics)
 ```
 
 The alternative workflows below exist for the moments you're not in an agent session — useful supplements, not the main story.

@@ -14,10 +14,18 @@
 # Usage:
 #   ./scripts/install-whisper.sh                          # interactive
 #   ./scripts/install-whisper.sh --noninteractive --yes   # CI / scripted
-#   curl -fsSL <raw-url>/install-whisper.sh | sh          # one-liner
+#   curl -fsSL <raw-url>/install-whisper.sh | bash        # one-liner
 #
 # Decisions in: docs/decisions/0006-voice-architecture.md
 set -euo pipefail
+
+BUILD_DIR=""
+TMP_CFG=""
+cleanup() {
+  [[ -n "$BUILD_DIR" ]] && rm -rf "$BUILD_DIR"
+  [[ -n "$TMP_CFG" ]] && rm -f "$TMP_CFG"
+}
+trap cleanup EXIT
 
 ASSUME_YES=0
 QUIET=0
@@ -45,7 +53,11 @@ fail() {                       printf "${C_ERR}✗${C_RST} %s\n" "$*" >&2; exit 
 confirm() {
   [[ $ASSUME_YES -eq 1 ]] && return 0
   printf "%s [y/N] " "$1"
-  read -r ans
+  if [[ -r /dev/tty ]]; then
+    read -r ans </dev/tty
+  else
+    read -r ans
+  fi
   [[ "$ans" =~ ^[Yy]$ ]]
 }
 
@@ -126,7 +138,6 @@ else
     done
 
     BUILD_DIR="$(mktemp -d)"
-    trap 'rm -rf "$BUILD_DIR"' EXIT
     log "Building in $BUILD_DIR ..."
     git clone --depth=1 https://github.com/ggerganov/whisper.cpp "$BUILD_DIR/whisper.cpp" >/dev/null 2>&1 \
       || fail "git clone failed"
@@ -159,7 +170,6 @@ fi
 # ── 6. Patch ~/.config/rocky/config.toml ─────────────────────────────────────
 hdr "6. Updating $CONFIG_FILE"
 TMP_CFG="$(mktemp)"
-trap 'rm -f "$TMP_CFG"' EXIT
 
 if [[ -f "$CONFIG_FILE" ]] && grep -q "^\[voice\]" "$CONFIG_FILE"; then
   warn "[voice] section already exists in $CONFIG_FILE — leaving it untouched."
@@ -193,4 +203,4 @@ fi
 
 printf "\n${C_OK}✓ Voice setup complete.${C_RST}\n"
 printf "  Try: ${C_HDR}rocky view${C_RST} → click the 🎤 button next to the answer box.\n"
-printf "  Or:  ${C_HDR}rocky quiz --voice${C_RST} for a fully hands-free CLI session (planned).\n\n"
+printf "  Or:  ${C_HDR}rocky quiz --voice${C_RST} for a fully hands-free CLI session.\n\n"
