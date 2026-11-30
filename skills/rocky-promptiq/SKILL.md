@@ -38,6 +38,14 @@ Examples to anchor your scale:
    ```
    Returns a JSON array of `{id, ts, source, project_path, prompt, heuristic_score}`.
 
+   *Fallback if array is empty*: If the hook was not active during the session, look
+   at the current agent conversation transcript (or recent user prompts in the session)
+   and log any substantive user prompts directly via:
+   ```bash
+   rocky prompt --source agy --log "<prompt text>"
+   ```
+   Then re-query `rocky prompts --unscored --since-days 7`.
+
 2. For each prompt, judge it against the rubric above. Compute a 0-100 score and
    write a one-line feedback note (≤160 chars). The feedback should call out the
    weakest dimension specifically — e.g. "vague: no file/function references" or

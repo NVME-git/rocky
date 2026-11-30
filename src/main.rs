@@ -2703,6 +2703,7 @@ fn run_hook(source_override: Option<&str>) -> Result<()> {
             .or_else(|| data.get("user_prompt"))
             .or_else(|| data.get("message"))
             .or_else(|| data.get("text"))
+            .or_else(|| data.get("lastUserInput"))
             .and_then(|v| v.as_str())
             .map(|s| s.trim().to_string())
     } else {
@@ -2819,32 +2820,13 @@ fn claude_settings_path() -> Option<std::path::PathBuf> {
     dirs::home_dir().map(|h| h.join(".claude").join("settings.json"))
 }
 
+fn gemini_hooks_path() -> Option<std::path::PathBuf> {
+    dirs::home_dir().map(|h| h.join(".gemini").join("config").join("hooks.json"))
+}
+
 fn install_agent_hook() -> Result<(bool, String)> {
-    let path = claude_settings_path()
-        .ok_or_else(|| anyhow::anyhow!("could not locate home directory"))?;
-
-    let mut settings: serde_json::Value = if path.exists() {
-        let text = std::fs::read_to_string(&path)?;
-        serde_json::from_str(&text).unwrap_or(serde_json::json!({}))
-    } else {
-        serde_json::json!({})
-    };
-
-    let hooks = settings
-        .as_object_mut()
-        .ok_or_else(|| anyhow::anyhow!("settings.json is not a JSON object"))?
-        .entry("hooks")
-        .or_insert(serde_json::json!({}));
-
-    let submit = hooks
-        .as_object_mut()
-        .ok_or_else(|| anyhow::anyhow!("hooks is not a JSON object"))?
-        .entry("UserPromptSubmit")
-        .or_insert(serde_json::json!([]));
-
-    let arr = submit
-        .as_array_mut()
-        .ok_or_else(|| anyhow::anyhow!("UserPromptSubmit is not an array"))?;
+    let mut msgs = Vec::new();
+    let mut any_installed = false;
 
     // Use the resolved binary path so the hook works regardless of shell PATH
     let rocky_bin = std::env::current_exe()
@@ -2853,84 +2835,195 @@ fn install_agent_hook() -> Result<(bool, String)> {
         .unwrap_or_else(|| "rocky".to_string());
     let cmd = format!("{rocky_bin} hook");
 
-    // Check if already installed in either the new nested format or the old flat format
-    let already = arr.iter().any(|v| {
-        // New format: {"matcher": "RockyHook", "hooks": [{"command": "...", "type": "command"}]}
-        let in_nested = v.get("hooks")
-            .and_then(|h| h.as_array())
-            .map(|hooks| hooks.iter().any(|h| {
-                h.get("command").and_then(|c| c.as_str())
-                    .map(|c| c == cmd || c.ends_with("/rocky hook") || c == "rocky hook")
-                    .unwrap_or(false)
-            }))
-            .unwrap_or(false);
-        // Old flat format: {"command": "..."}
-        let in_flat = v.get("command").and_then(|c| c.as_str())
-            .map(|c| c == cmd || c == "rocky hook" || c.ends_with("/rocky hook"))
-            .unwrap_or(false);
-        in_nested || in_flat
-    });
-    if already {
-        return Ok((false, "agent prompt hook already installed".into()));
+    // 1. Antigravity / AGY (~/.gemini/config/hooks.json)
+    if let Some(gemini_hooks) = gemini_hooks_path() {
+        if let Some(parent) = gemini_hooks.parent() {
+            if parent.exists() || dirs::home_dir().map(|h| h.join(".gemini").exists()).unwrap_or(false) {
+                let mut hooks_obj: serde_json::Value = if gemini_hooks.exists() {
+                    let text = std::fs::read_to_string(&gemini_hooks).unwrap_or_default();
+                    serde_json::from_str(&text).unwrap_or(serde_json::json!({}))
+                } else {
+                    serde_json::json!({})
+                };
+
+                let rocky_entry = hooks_obj
+                    .as_object_mut()
+                    .and_then(|obj| {
+                        Some(obj.entry("rocky-promptiq").or_insert(serde_json::json!({})))
+                    });
+
+                if let Some(rocky_val) = rocky_entry {
+                    let pre_inv = rocky_val
+                        .as_object_mut()
+                        .and_then(|obj| {
+                            Some(obj.entry("PreInvocation").or_insert(serde_json::json!([])))
+                        });
+
+                    if let Some(arr_val) = pre_inv {
+                        if let Some(arr) = arr_val.as_array_mut() {
+                            let already = arr.iter().any(|v| {
+                                v.get("command")
+                                    .and_then(|c| c.as_str())
+                                    .map(|c| c == cmd || c.ends_with("/rocky hook") || c == "rocky hook")
+                                    .unwrap_or(false)
+                            });
+                            if !already {
+                                arr.push(serde_json::json!({
+                                    "type": "command",
+                                    "command": cmd
+                                }));
+                                std::fs::create_dir_all(parent)?;
+                                std::fs::write(&gemini_hooks, serde_json::to_string_pretty(&hooks_obj)?)?;
+                                msgs.push(format!("Antigravity hook installed → {}", gemini_hooks.display()));
+                                any_installed = true;
+                            } else {
+                                msgs.push("Antigravity hook already installed".into());
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
-    let entry = serde_json::json!({
-        "hooks": [{"command": cmd, "type": "command"}]
-    });
-    arr.push(entry);
+    // 2. Claude Code (~/.claude/settings.json)
+    if let Some(claude_path) = claude_settings_path() {
+        let parent = claude_path.parent();
+        if parent.map(|p| p.exists()).unwrap_or(false) || dirs::home_dir().map(|h| h.join(".claude").exists()).unwrap_or(false) {
+            let mut settings: serde_json::Value = if claude_path.exists() {
+                let text = std::fs::read_to_string(&claude_path).unwrap_or_default();
+                serde_json::from_str(&text).unwrap_or(serde_json::json!({}))
+            } else {
+                serde_json::json!({})
+            };
 
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+            let hooks = settings
+                .as_object_mut()
+                .ok_or_else(|| anyhow::anyhow!("settings.json is not a JSON object"))?
+                .entry("hooks")
+                .or_insert(serde_json::json!({}));
+
+            let submit = hooks
+                .as_object_mut()
+                .ok_or_else(|| anyhow::anyhow!("hooks is not a JSON object"))?
+                .entry("UserPromptSubmit")
+                .or_insert(serde_json::json!([]));
+
+            let arr = submit
+                .as_array_mut()
+                .ok_or_else(|| anyhow::anyhow!("UserPromptSubmit is not an array"))?;
+
+            let already = arr.iter().any(|v| {
+                let in_nested = v.get("hooks")
+                    .and_then(|h| h.as_array())
+                    .map(|hooks| hooks.iter().any(|h| {
+                        h.get("command").and_then(|c| c.as_str())
+                            .map(|c| c == cmd || c.ends_with("/rocky hook") || c == "rocky hook")
+                            .unwrap_or(false)
+                    }))
+                    .unwrap_or(false);
+                let in_flat = v.get("command").and_then(|c| c.as_str())
+                    .map(|c| c == cmd || c == "rocky hook" || c.ends_with("/rocky hook"))
+                    .unwrap_or(false);
+                in_nested || in_flat
+            });
+
+            if !already {
+                let entry = serde_json::json!({
+                    "hooks": [{"command": cmd, "type": "command"}]
+                });
+                arr.push(entry);
+
+                if let Some(p) = claude_path.parent() {
+                    std::fs::create_dir_all(p)?;
+                }
+                std::fs::write(&claude_path, serde_json::to_string_pretty(&settings)?)?;
+                msgs.push(format!("Claude hook installed → {}", claude_path.display()));
+                any_installed = true;
+            } else {
+                msgs.push("Claude hook already installed".into());
+            }
+        }
     }
-    std::fs::write(&path, serde_json::to_string_pretty(&settings)?)?;
-    Ok((true, format!("agent prompt hook installed — added to {}", path.display())))
+
+    if msgs.is_empty() {
+        Ok((false, "no supported agent configurations found to install hook".into()))
+    } else {
+        Ok((any_installed, msgs.join("; ")))
+    }
 }
 
 fn uninstall_agent_hook() -> Result<(bool, String)> {
-    let path = claude_settings_path()
-        .ok_or_else(|| anyhow::anyhow!("could not locate home directory"))?;
+    let mut msgs = Vec::new();
+    let mut any_removed = false;
 
-    if !path.exists() {
-        return Ok((false, "agent hook settings not found".into()));
+    // 1. Antigravity / AGY
+    if let Some(gemini_hooks) = gemini_hooks_path() {
+        if gemini_hooks.exists() {
+            if let Ok(text) = std::fs::read_to_string(&gemini_hooks) {
+                if let Ok(mut hooks_obj) = serde_json::from_str::<serde_json::Value>(&text) {
+                    let mut removed = false;
+                    if let Some(obj) = hooks_obj.as_object_mut() {
+                        if obj.remove("rocky-promptiq").is_some() {
+                            removed = true;
+                        }
+                    }
+                    if removed {
+                        std::fs::write(&gemini_hooks, serde_json::to_string_pretty(&hooks_obj)?)?;
+                        msgs.push(format!("Antigravity hook removed from {}", gemini_hooks.display()));
+                        any_removed = true;
+                    }
+                }
+            }
+        }
     }
 
-    let text = std::fs::read_to_string(&path)?;
-    let mut settings: serde_json::Value = serde_json::from_str(&text)
-        .unwrap_or(serde_json::json!({}));
+    // 2. Claude Code
+    if let Some(path) = claude_settings_path() {
+        if path.exists() {
+            let text = std::fs::read_to_string(&path)?;
+            let mut settings: serde_json::Value = serde_json::from_str(&text)
+                .unwrap_or(serde_json::json!({}));
 
-    let removed = if let Some(arr) = settings
-        .get_mut("hooks")
-        .and_then(|h| h.get_mut("UserPromptSubmit"))
-        .and_then(|v| v.as_array_mut())
-    {
-        let before = arr.len();
-        // Remove any Rocky hook entry — new nested format or old flat format
-        arr.retain(|v| {
-            let is_flat = v.get("command")
-                .and_then(|c| c.as_str())
-                .map(|c| c == "rocky hook" || c.ends_with("/rocky hook"))
-                .unwrap_or(false);
-            let is_nested = v.get("hooks")
-                .and_then(|h| h.as_array())
-                .map(|hooks| hooks.iter().any(|h| {
-                    h.get("command").and_then(|c| c.as_str())
+            let removed = if let Some(arr) = settings
+                .get_mut("hooks")
+                .and_then(|h| h.get_mut("UserPromptSubmit"))
+                .and_then(|v| v.as_array_mut())
+            {
+                let before = arr.len();
+                arr.retain(|v| {
+                    let is_flat = v.get("command")
+                        .and_then(|c| c.as_str())
                         .map(|c| c == "rocky hook" || c.ends_with("/rocky hook"))
-                        .unwrap_or(false)
-                }))
-                .unwrap_or(false);
-            !is_flat && !is_nested
-        });
-        arr.len() < before
-    } else {
-        false
-    };
+                        .unwrap_or(false);
+                    let is_nested = v.get("hooks")
+                        .and_then(|h| h.as_array())
+                        .map(|hooks| hooks.iter().any(|h| {
+                            h.get("command").and_then(|c| c.as_str())
+                                .map(|c| c == "rocky hook" || c.ends_with("/rocky hook"))
+                                .unwrap_or(false)
+                        }))
+                        .unwrap_or(false);
+                    !is_flat && !is_nested
+                });
+                arr.len() < before
+            } else {
+                false
+            };
 
-    if !removed {
-        return Ok((false, "agent prompt hook not found in settings.json".into()));
+            if removed {
+                std::fs::write(&path, serde_json::to_string_pretty(&settings)?)?;
+                msgs.push("Claude hook removed".into());
+                any_removed = true;
+            }
+        }
     }
 
-    std::fs::write(&path, serde_json::to_string_pretty(&settings)?)?;
-    Ok((true, "agent prompt hook removed".into()))
+    if msgs.is_empty() {
+        Ok((false, "agent hook settings not found".into()))
+    } else {
+        Ok((any_removed, msgs.join("; ")))
+    }
 }
 
 /// Like install_git_hook but uses queue-mode (`rocky post-commit`) so commits
