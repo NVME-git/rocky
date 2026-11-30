@@ -15,12 +15,15 @@ The index lives here (one level up from `decisions/`) so that the ADR directory 
 | [0005](decisions/0005-rocky-iq-and-ui.md) | Rocky IQ score + sidebar UI redesign | Accepted |
 | [0006](decisions/0006-voice-architecture.md) | Voice architecture (planned for v0.2) | Proposed |
 | [0007](decisions/0007-skill-only-extraction-and-promptiq.md) | Skill-only extraction + PromptIQ as a co-equal KPI | Accepted |
+| [0008](decisions/0008-agent-generic-questions-and-canonical-persistence.md) | Agent-side generic questions & canonical persistence | Accepted |
+| [0009](decisions/0009-queue-mode-as-default-install.md) | Queue-mode as the only post-commit hook | Accepted |
+| [0010](decisions/0010-zero-llm-atlas-and-agent-quiz-handoff.md) | Zero-LLM atlas UI and agent-chat quiz / teacher handoff | Accepted |
 
 ## Convention
 
 When adding a new ADR:
 
-1. Number it sequentially (next is `0008-...`).
+1. Number it sequentially (next is `0011-...`).
 2. Use kebab-case for the title slug.
 3. Status starts as `Proposed` and moves to `Accepted` once the work lands. Use `Superseded by NNNN` to retire one.
 4. Keep it tight — context is *why this even came up*, not project background. Decision is *what we chose*. Consequences include positive AND negative — if there are no costs, the ADR is incomplete.

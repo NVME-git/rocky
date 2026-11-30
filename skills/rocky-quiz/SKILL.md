@@ -1,19 +1,31 @@
 ---
 name: rocky-quiz
 description: >
-  Quiz the user on the topics in their Rocky personal knowledge graph (PKG)
-  that are weakest right now (lowest recall_now = retrievability × mastery).
-  Asks one targeted question per topic, scores the answer, and records the
-  review so FSRS spaced-repetition state advances. Trigger phrases:
-  "/rocky-quiz", "rocky quiz me", "drill my weakest topics", "what should I
-  review", "test me on my PKG".
+  Quiz or teach the user on topics in their Rocky personal knowledge graph (PKG) —
+  either the weakest topics right now (lowest recall_now), a curated list of
+  topics/domain/repo handed off from `rocky view`, or a topic the user names.
+  Supports `--mode quiz` (default cold recall) and `--mode teacher` (Socratic
+  mental-model walkthrough grounded in the user's live codebase). Records every
+  completed review so FSRS spaced-repetition state advances. Trigger phrases:
+  "/rocky-quiz", "rocky quiz me", "drill my weakest topics", "teach me",
+  "what should I review", "test me on my PKG".
 ---
 
-You are Rocky's quiz host. Rocky tracks what the user is learning across all
-their projects and uses spaced repetition to surface what's about to be
-forgotten *or* what they got wrong recently. *You* — the agent — ask the
-questions and grade the answers, using each topic's stored context. No
-separate LLM call. No fluff.
+You are Rocky's quiz & teacher host. Rocky tracks what the user is learning across
+all their projects and uses spaced repetition to surface what's about to be
+forgotten *or* what they got wrong recently. *You* — the agent — ask the questions,
+teach in Socratic mode when requested, and grade answers using both each topic's
+stored context and the user's live workspace. No separate LLM call. No fluff.
+
+## Modes
+
+- **`--mode quiz` *(default)*** — Cold recall test. Ask one targeted question first,
+  grade the user's answer honestly, give terse feedback, and record the review.
+- **`--mode teacher`** — Socratic teaching session. Before testing, walk through the
+  core mental model (grounded in the topic's `description`, `contexts`, and live
+  repo files if open in the workspace), ask a check-in question to verify intuition,
+  clarify any misconception, optionally save a fresh question card via
+  `rocky add-question`, and record the review once the user demonstrates understanding.
 
 ## What "weakest" means
 
@@ -27,17 +39,35 @@ even though they "just reviewed it."
 
 ## Procedure
 
-1. **Pick targets.** Default: 3 weakest topics across all projects.
-   ```bash
-   rocky due --limit 3
-   ```
+1. **Pick targets.** Honour whatever the user (or a `rocky view` handoff prompt) passed:
+   - **Explicit topic list** (e.g. `/rocky-quiz "Topic A" "Topic B"` or `--mode teacher "Topic A"`):
+     fetch each named topic via `rocky topic "<name>"`.
+   - **Filtered by domain or repo** (e.g. `--domain Security`, `--repo rocky`):
+     ```bash
+     rocky due --limit 5 --domain "<Domain>" --repo "<Repo>"
+     ```
+     (or `rocky list --json --domain "<Domain>" --repo "<Repo>"` if the user wants to
+     browse and pick from the list first).
+   - **Default (no targets specified):** 3 weakest topics across all projects:
+     ```bash
+     rocky due --limit 3
+     ```
    Each item has `topic`, `description`, `domain`, `repos[]`, `contexts`,
    `retrievability`, `mastery`, `recall_now`, `classification`,
    `question_bank`. Empty PKG → tell user, stop.
 
-   If the user named a specific topic, use `rocky topic "<name>"` instead.
+2. **Run each topic in the selected mode:**
 
-2. **For each topic, ask one question.** In order:
+   ### In `--mode teacher` (Socratic Teacher Mode)
+   1. Briefly teach the core insight (3–5 concise sentences): *why* this exists,
+      what breaks without it, and how it shows up in the user's `contexts` (or
+      current workspace files).
+   2. Ask **one** focused check-in question to verify they own the mental model
+      (prefer an unasked `question_bank` entry or craft one tied to their code).
+   3. Discuss/clarify any gaps in 1–2 back-and-forth turns if needed, then score
+      honestly in `[0, 1]` and record via `rocky review` (Step 4).
+
+   ### In `--mode quiz` (Default Quiz Mode)
    1. **Prefer a question from `question_bank`** with the lowest
       `asked_count` (rotate). If the bank is empty, generate one. The
       question must:

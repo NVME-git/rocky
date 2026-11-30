@@ -1557,6 +1557,7 @@ impl Db {
     /// Replace a node's description in place. Used by the lesson-enrichment
     /// flow when the LLM proposes a refined description from a captured
     /// teaching conversation.
+    #[allow(dead_code)]
     pub fn set_description(&self, node_id: &str, description: &str) -> Result<()> {
         let conn = self.connect()?;
         conn.execute(
@@ -1569,6 +1570,7 @@ impl Db {
     // ── lessons ─────────────────────────────────────────────────────────────
 
     /// Insert a freshly captured lesson (un-enriched). Returns the new lesson id.
+    #[allow(dead_code)]
     pub fn insert_lesson(
         &self,
         node_id: &str,
@@ -1598,6 +1600,7 @@ impl Db {
     /// Mark a lesson processed (success). `summary` is a one-line takeaway
     /// the LLM extracted; `added` is how many new question-bank items were
     /// appended.
+    #[allow(dead_code)]
     pub fn mark_lesson_enriched(
         &self,
         lesson_id: &str,
@@ -1618,6 +1621,7 @@ impl Db {
 
     /// Mark a lesson processed (failure). The raw content sticks around so a
     /// future retry can re-run the enrichment.
+    #[allow(dead_code)]
     pub fn mark_lesson_failed(&self, lesson_id: &str, error: &str) -> Result<()> {
         let conn = self.connect()?;
         let now = chrono::Local::now().to_rfc3339();

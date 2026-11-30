@@ -73,6 +73,7 @@ pub struct EvalResult {
 /// into a topic after a "Teach Me Copy & Go" conversation is pasted back
 /// into the topic card's capture surface.
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub struct EnrichmentResult {
     pub summary: String,
     pub refined_description: String,
@@ -784,6 +785,7 @@ Respond ONLY with valid JSON — no other text:
     /// - `refined_description`: empty string when the existing description
     ///   already covers what the conversation taught.
     /// - `new_questions`: 1–3 fresh Q&A items, deduped against `existing_questions`.
+    #[allow(dead_code)]
     pub fn enrich_topic_from_conversation(
         &self,
         topic: &str,

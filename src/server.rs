@@ -18,14 +18,12 @@ use crate::config::Config;
 use crate::db::Db;
 use crate::fsrs;
 use crate::promptiq;
-use crate::teacher::Teacher;
 use crate::voice;
 
 // ── state & auth ─────────────────────────────────────────────────────────────
 
 pub struct AppState {
     pub db: Db,
-    pub teacher: Option<Teacher>,
     pub config: Config,
     pub auth_token: String,
     pub loopback_only: bool,
@@ -183,9 +181,6 @@ async fn security_middleware(
 // ── public entry point ───────────────────────────────────────────────────────
 
 pub fn run(db: &Db, cfg: &Config) -> Result<()> {
-    let teacher = make_teacher_optional(cfg);
-    let has_llm = teacher.is_some();
-
     // Allow ROCKY_BIND to override the default loopback bind. Used by the
     // Docker image to expose the UI on the container's external interface
     // (e.g. ROCKY_BIND=0.0.0.0:7777).
@@ -202,42 +197,31 @@ pub fn run(db: &Db, cfg: &Config) -> Result<()> {
 
     let state = Arc::new(AppState {
         db: db.clone(),
-        teacher,
         config: cfg.clone(),
         auth_token: auth_token.clone(),
         loopback_only,
     });
-    // Keep one Arc outside rt.block_on so Teacher's reqwest::blocking::Client
-    // is dropped after the Tokio runtime exits (avoids blocking-drop panic).
-    let _keep_state_until_after_rt = Arc::clone(&state);
 
     let rt = tokio::runtime::Runtime::new()?;
-    let res = rt.block_on(async {
+    rt.block_on(async {
         let app = Router::new()
             .route("/", get(serve_app))
             .route("/api/data", get(get_data))
             .route("/api/sessions", get(get_sessions))
             .route("/api/quiz/start", post(quiz_start))
             .route("/api/quiz/assess", post(quiz_assess))
-            .route("/api/quiz/evaluate", post(quiz_evaluate))
             .route(
                 "/api/transcribe",
                 post(transcribe).layer(DefaultBodyLimit::max(MAX_AUDIO_UPLOAD_BYTES)),
             )
             .route("/api/prompt-iq", get(get_prompt_iq))
             .route("/api/topic/delete-question", post(delete_bank_question))
-            .route("/api/topic/generate-questions", post(generate_bank_questions))
             .route("/api/topic/discard", post(discard_topic))
             .route("/api/topic/restore", post(restore_topic))
             .route("/api/topic/delete", post(delete_topic_permanently))
             .route("/api/recycle-bin", get(list_recycle_bin))
             .route("/api/feedback", get(read_feedback).post(write_feedback))
             .route("/api/feedback/append", post(append_feedback))
-            // Lesson capture: paste-back transcript from the topic card's
-            // "Capture a study chat" surface. POST goes to /api/lessons,
-            // server runs Teacher enrichment to refine the topic and add
-            // new question-bank items.
-            .route("/api/lessons", post(ingest_lesson))
             .route("/api/topic/lessons", get(list_topic_lessons))
             .layer(middleware::from_fn_with_state(
                 Arc::clone(&state),
@@ -250,7 +234,7 @@ pub fn run(db: &Db, cfg: &Config) -> Result<()> {
         let launch_url = format!("http://{addr}/?token={auth_token}");
 
         println!(
-            "  {} Rocky running at {}",
+            "  {} Rocky Atlas running at {}",
             "✓".truecolor(29, 158, 117),
             launch_url
         );
@@ -258,14 +242,6 @@ pub fn run(db: &Db, cfg: &Config) -> Result<()> {
             println!(
                 "  {} Non-loopback bind without ROCKY_TOKEN — generated one-time token above",
                 "ℹ".truecolor(239, 159, 39)
-            );
-        }
-        if has_llm {
-            println!("  {} LLM quiz enabled", "✓".truecolor(29, 158, 117));
-        } else {
-            println!(
-                "  {} LLM quiz disabled (no API key) — self-assessment only",
-                "⚠".truecolor(239, 159, 39)
             );
         }
 
@@ -285,24 +261,7 @@ pub fn run(db: &Db, cfg: &Config) -> Result<()> {
 
         axum::serve(listener, app).await?;
         Ok(())
-    });
-    drop(rt);
-    drop(_keep_state_until_after_rt);
-    res
-}
-
-fn make_teacher_optional(cfg: &Config) -> Option<Teacher> {
-    if cfg.llm_provider == "ollama" {
-        Some(Teacher::ollama(
-            cfg.ollama_base_url.clone(),
-            cfg.llm_model.clone(),
-        ))
-    } else {
-        dotenvy::dotenv().ok();
-        std::env::var("ANTHROPIC_API_KEY")
-            .ok()
-            .map(|key| Teacher::claude(key, cfg.llm_model.clone()))
-    }
+    })
 }
 
 // ── routes ───────────────────────────────────────────────────────────────────
@@ -501,7 +460,6 @@ async fn quiz_start(
     Json(req): Json<QuizStartReq>,
 ) -> Result<Json<QuizStartResp>, StatusCode> {
     let db = state.db.clone();
-    let has_llm = state.teacher.is_some();
     // Single-topic quizzes get the *full* bank surfaced (capped at 8) so the
     // user can step through every question they've authored. Multi-topic
     // quizzes return one question per topic — otherwise a "quiz top 5" call
@@ -582,7 +540,7 @@ async fn quiz_start(
 
     Ok(Json(QuizStartResp {
         questions,
-        llm_available: has_llm,
+        llm_available: false,
     }))
 }
 
@@ -617,96 +575,6 @@ async fn quiz_assess(
     Ok(Json(QuizAssessResp {
         ok: true,
         new_retrievability: new_r,
-    }))
-}
-
-#[derive(Deserialize)]
-struct QuizEvalReq {
-    node_id: String,
-    question: String,
-    answer: String,
-}
-
-#[derive(Serialize)]
-struct QuizEvalResp {
-    score: f64,
-    feedback: String,
-    followup: Option<String>,
-}
-
-async fn quiz_evaluate(
-    State(state): State<Arc<AppState>>,
-    Json(req): Json<QuizEvalReq>,
-) -> Result<Json<QuizEvalResp>, StatusCode> {
-    // Verify LLM is available before doing any work
-    if state.teacher.is_none() {
-        return Err(StatusCode::SERVICE_UNAVAILABLE);
-    }
-
-    let db = state.db.clone();
-    let node_id = req.node_id.clone();
-
-    // Fetch node info for context
-    let node = {
-        let db2 = db.clone();
-        let nid = node_id.clone();
-        tokio::task::spawn_blocking(move || db2.get_node_by_id(&nid))
-            .await
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-            .ok_or(StatusCode::NOT_FOUND)?
-    };
-
-    // Teacher is Send+Sync (holds reqwest::blocking::Client) — safe to reference across await
-    let topic = node.topic.clone();
-    let description = node.description.clone();
-    let canonical_answer = if node.canonical_answer.is_empty() {
-        None
-    } else {
-        Some(node.canonical_answer.clone())
-    };
-    let question = req.question.clone();
-    let answer = req.answer.clone();
-
-    // We need to call teacher in a blocking context.
-    // Teacher is behind Arc<AppState> which is not moved into the closure,
-    // so we need to construct a new teacher or use unsafe. Instead, let's
-    // use the fact that Teacher's ask() uses reqwest::blocking::Client
-    // which is Clone. We'll reconstruct for the spawn_blocking.
-    // Actually, since AppState is Arc and teacher is &Teacher, we can clone the Arc.
-    let state2 = state.clone();
-    let personality = state.config.personality;
-    let eval = tokio::task::spawn_blocking(move || -> Result<crate::teacher::EvalResult> {
-        let teacher = state2.teacher.as_ref().unwrap();
-        teacher.evaluate_answer(
-            &topic,
-            &question,
-            &answer,
-            &description,
-            canonical_answer.as_deref(),
-            personality,
-        )
-    })
-    .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-    // Record the review once with full answer/feedback details
-    let score = eval.score.clamp(0.0, 1.0);
-    let question2 = req.question.clone();
-    let answer2 = req.answer.clone();
-    let feedback2 = eval.feedback.clone();
-    tokio::task::spawn_blocking(move || {
-        db.record_quiz_review_full(&node_id, score, &question2, &answer2, &feedback2)
-    })
-    .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-    Ok(Json(QuizEvalResp {
-        score: eval.score,
-        feedback: eval.feedback,
-        followup: eval.followup,
     }))
 }
 
@@ -1316,70 +1184,6 @@ async fn delete_bank_question(
     Ok(Json(json!({ "ok": true })))
 }
 
-#[derive(Deserialize)]
-struct GenerateQuestionsReq {
-    node_id: String,
-}
-
-async fn generate_bank_questions(
-    State(state): State<Arc<AppState>>,
-    Json(req): Json<GenerateQuestionsReq>,
-) -> Result<Json<Value>, StatusCode> {
-    if state.teacher.is_none() {
-        return Err(StatusCode::SERVICE_UNAVAILABLE);
-    }
-    let state2 = state.clone();
-    let added = tokio::task::spawn_blocking(move || -> Result<Option<usize>> {
-        let db = &state2.db;
-        let teacher = state2.teacher.as_ref().unwrap();
-        let Some(node) = db.get_node_by_id(&req.node_id)? else {
-            return Ok(None);
-        };
-        // Build peer context from this node's edges so the new questions are
-        // grounded in actual graph connections, not just isolated description.
-        let mut peer_context = String::new();
-        if let Ok(edges) = db.get_edges_for_node(&node.id) {
-            for edge in edges.iter().take(8) {
-                let peer_id = if edge.source_id == node.id { &edge.target_id } else { &edge.source_id };
-                if let Ok(Some(peer)) = db.get_node_by_id(peer_id) {
-                    peer_context.push_str(&format!(
-                        "- {} ({}): {}\n",
-                        peer.topic, edge.kind.as_str(), peer.description
-                    ));
-                }
-            }
-        }
-        let diff_excerpt = node.contexts.join("\n");
-        let new_qs = teacher.generate_question_bank(
-            &node.topic,
-            &node.description,
-            &peer_context,
-            "",
-            &diff_excerpt,
-        )?;
-        if new_qs.is_empty() { return Ok(Some(0)); }
-        let mut bank = node.question_bank.clone();
-        let mut added = 0usize;
-        for q in new_qs {
-            if !bank.iter().any(|b| b.question == q.question) {
-                bank.push(q);
-                added += 1;
-            }
-        }
-        if added > 0 {
-            db.set_question_bank(&node.topic, &bank)?;
-        }
-        Ok(Some(added))
-    })
-    .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let Some(added) = added else {
-        return Err(StatusCode::NOT_FOUND);
-    };
-    Ok(Json(json!({ "ok": true, "added": added })))
-}
-
 // ── Discard / restore / permanent-delete (recycle bin) ──────────────────────
 
 #[derive(Deserialize)]
@@ -1459,200 +1263,7 @@ async fn list_recycle_bin(
     Ok(Json(json!({ "items": items })))
 }
 
-// ── Lesson capture (paste-back from the topic card) ─────────────────────────
-
-#[derive(Deserialize)]
-struct ScrapedMessage {
-    role: String,
-    content: String,
-}
-
-#[derive(Deserialize)]
-struct IngestLessonReq {
-    node_id: String,
-    #[serde(default)]
-    source_url: String,
-    /// Free-form label for *where* the conversation came from
-    /// (e.g. "chatgpt", "claude", "ollama-local"). Optional.
-    #[serde(default)]
-    source_agent: String,
-    /// Structured transcript — array of {role, content}. Used when the
-    /// caller already has the conversation parsed.
-    #[serde(default)]
-    messages: Vec<ScrapedMessage>,
-    /// Pasted-back transcript — one big text blob the user copied out
-    /// of an LLM tab. Used by the topic-card paste-back surface.
-    /// Either `messages` or `text` must be present (not both, not
-    /// neither). When `text` is set, it's stored as a single
-    /// "conversation" message and format_conversation emits it raw.
-    #[serde(default)]
-    text: String,
-}
-
-/// Format a conversation into a human-readable transcript the LLM can
-/// analyse. Cap each message to keep prompts tractable on local models.
-///
-/// Special-case role "conversation": the message is a paste-back blob
-/// where the user has already structured the dialogue (or hasn't —
-/// either way we emit it as-is, no role prefix). This is how the
-/// topic-card paste-back surface delivers a free-form transcript.
-fn format_conversation(messages: &[ScrapedMessage]) -> String {
-    let mut out = String::new();
-    for m in messages {
-        let trimmed = m.content.trim();
-        if trimmed.is_empty() { continue; }
-        // Hard cap per message — long pasted code blocks shouldn't blow the
-        // prompt budget. The full raw content is still stored on the lesson row.
-        let snippet = if trimmed.len() > 4000 {
-            let mut end = 4000;
-            while !trimmed.is_char_boundary(end) && end > 0 { end -= 1; }
-            format!("{}\n…[truncated]", &trimmed[..end])
-        } else {
-            trimmed.to_string()
-        };
-
-        match m.role.to_lowercase().as_str() {
-            // Paste-back transcript — emit the raw text. The user may have
-            // included User:/Assistant: prefixes themselves; we preserve them.
-            "conversation" | "transcript" | "" => {
-                out.push_str(&snippet);
-                out.push_str("\n\n");
-            }
-            "user" | "human" => out.push_str(&format!("User: {snippet}\n\n")),
-            "assistant" | "ai" | "model" => out.push_str(&format!("Assistant: {snippet}\n\n")),
-            _ => out.push_str(&format!("{snippet}\n\n")),
-        };
-    }
-    out.trim_end().to_string()
-}
-
-async fn ingest_lesson(
-    State(state): State<Arc<AppState>>,
-    Json(req): Json<IngestLessonReq>,
-) -> Result<Json<Value>, StatusCode> {
-    // Normalise the two shapes — structured `messages` from a programmatic
-    // caller, or a single `text` blob from the paste-back surface — into one
-    // Vec<ScrapedMessage>. Reject if neither is provided.
-    let messages: Vec<ScrapedMessage> = if !req.messages.is_empty() {
-        req.messages
-    } else if !req.text.trim().is_empty() {
-        vec![ScrapedMessage {
-            role: "conversation".to_string(),
-            content: req.text.clone(),
-        }]
-    } else {
-        return Err(StatusCode::BAD_REQUEST);
-    };
-
-    if state.teacher.is_none() {
-        // Without an LLM we can't enrich; tell the caller so it doesn't
-        // silently swallow captures the user expected to be processed.
-        return Err(StatusCode::SERVICE_UNAVAILABLE);
-    }
-
-    // Persist the raw capture first, then enrich. That way a normalisation
-    // bug or LLM crash leaves a recoverable artifact for retry.
-    let raw_json = serde_json::to_string(
-        &messages
-            .iter()
-            .map(|m| json!({"role": m.role, "content": m.content}))
-            .collect::<Vec<_>>(),
-    )
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-    let conversation = format_conversation(&messages);
-    let node_id = req.node_id.clone();
-    let source_url = req.source_url.clone();
-    let source_agent = req.source_agent.clone();
-
-    let state_clone = state.clone();
-    let lesson_id_db = state_clone.db.clone();
-    let lesson_id = tokio::task::spawn_blocking(move || -> Result<Option<String>> {
-        if lesson_id_db.get_node_by_id(&node_id)?.is_none() {
-            return Ok(None);
-        }
-        let id = lesson_id_db.insert_lesson(&node_id, &source_url, &source_agent, &raw_json)?;
-        Ok(Some(id))
-    })
-    .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let Some(lesson_id) = lesson_id else {
-        return Err(StatusCode::NOT_FOUND);
-    };
-
-    // Run enrichment synchronously inside spawn_blocking. Local Ollama can
-    // take 30-90s; the extension's content script awaits the response and
-    // shows the resulting summary as a toast.
-    let lid = lesson_id.clone();
-    let nid = req.node_id.clone();
-    let result = tokio::task::spawn_blocking(move || -> Result<(String, i64)> {
-        let db = &state_clone.db;
-        let teacher = state_clone.teacher.as_ref().unwrap();
-        let node = db.get_node_by_id(&nid)?
-            .ok_or_else(|| anyhow::anyhow!("node not found"))?;
-        let existing_qs: Vec<String> = node.question_bank.iter()
-            .map(|q| q.question.clone())
-            .collect();
-        let enrichment = teacher.enrich_topic_from_conversation(
-            &node.topic,
-            &node.description,
-            &existing_qs,
-            &conversation,
-        )?;
-
-        // Optional description refinement — only apply when non-empty AND
-        // genuinely different (avoid no-op writes).
-        if !enrichment.refined_description.trim().is_empty()
-            && enrichment.refined_description.trim() != node.description.trim()
-        {
-            let _ = db.set_description(&node.id, enrichment.refined_description.trim());
-        }
-
-        // Append new question-bank items, deduped against existing wording.
-        let mut bank = node.question_bank.clone();
-        let mut added = 0i64;
-        for q in &enrichment.new_questions {
-            if q.question.trim().is_empty() { continue; }
-            if bank.iter().any(|b| b.question.trim() == q.question.trim()) { continue; }
-            bank.push(q.clone());
-            added += 1;
-        }
-        if added > 0 {
-            db.set_question_bank(&node.topic, &bank)?;
-        }
-
-        let summary = if enrichment.summary.trim().is_empty() && added > 0 {
-            format!("Captured {added} new question(s) from the conversation.")
-        } else {
-            enrichment.summary
-        };
-        db.mark_lesson_enriched(&lid, &summary, added)?;
-        Ok((summary, added))
-    })
-    .await;
-
-    let (summary, added) = match result {
-        Ok(Ok(pair)) => pair,
-        Ok(Err(e)) => {
-            // Persist the failure on the lesson row so the user can see what
-            // happened in the topic detail card.
-            let db2 = state.db.clone();
-            let lid = lesson_id.clone();
-            let msg = e.to_string();
-            let _ = tokio::task::spawn_blocking(move || db2.mark_lesson_failed(&lid, &msg)).await;
-            return Err(StatusCode::INTERNAL_SERVER_ERROR);
-        }
-        Err(_) => return Err(StatusCode::INTERNAL_SERVER_ERROR),
-    };
-
-    Ok(Json(json!({
-        "ok": true,
-        "lesson_id": lesson_id,
-        "summary": summary,
-        "added_questions": added,
-    })))
-}
+// ── Historical lessons (read-only) ───────────────────────────────────────────
 
 #[derive(Deserialize)]
 struct ListLessonsQuery {

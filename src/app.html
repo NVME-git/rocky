@@ -925,7 +925,9 @@ a.nav-btn:hover{color:#e2e8f0}
       <option value="">All projects</option>
     </select>
     <span class="qt-count" id="queue-count">— topics</span>
-    <button onclick="quizFromQueue()">Quiz top 5</button>
+    <button onclick="quizFromQueue()" title="Instant zero-LLM flashcard drill on top 5 filtered topics">Flashcards (5)</button>
+    <button onclick="copyQueueAgentPrompt('quiz', this)" title="Copy /rocky-quiz prompt for top 5 filtered topics to paste in AGY / Claude Code / OpenCode">Copy Agent Quiz</button>
+    <button onclick="copyQueueAgentPrompt('teacher', this)" title="Copy /rocky-quiz --mode teacher prompt for top 5 filtered topics">Copy Teacher Prompt</button>
     <div id="queue-feedback" class="queue-toolbar-feedback"></div>
   </div>
   <div class="queue-table" id="queue-table"></div>
@@ -952,7 +954,8 @@ a.nav-btn:hover{color:#e2e8f0}
       <input type="checkbox" id="chart-mode" onchange="toggleChartMode()">
       <span>📍 Chart</span>
     </label>
-    <button id="chart-quiz-btn" onclick="quizChartedTopics()" title="Quiz on every charted topic — one question each" style="display:none">Quiz <span id="chart-quiz-count">0</span></button>
+    <button id="chart-quiz-btn" onclick="quizChartedTopics()" title="Flashcard drill on every charted topic" style="display:none">Flashcards <span id="chart-quiz-count">0</span></button>
+    <button id="chart-teach-btn" onclick="copyChartedAgentPrompt('teacher', this)" title="Copy /rocky-quiz --mode teacher prompt for every charted topic" style="display:none">Teach in Agent</button>
     <span class="warp-sep" id="chart-sep" style="display:none"></span>
     <button class="warp-btn warp-home" onclick="warpHome()" title="Warp to you (centre of the map)">
       <span class="warp-dot"></span><span>You</span>
@@ -2732,6 +2735,7 @@ function toggleChartMode() {
 function renderChartChips() {
   const list = document.getElementById('chart-list');
   const btn  = document.getElementById('chart-quiz-btn');
+  const teachBtn = document.getElementById('chart-teach-btn');
   const sep  = document.getElementById('chart-sep');
   const count = document.getElementById('chart-quiz-count');
   if (!list || !btn) return;
@@ -2740,6 +2744,7 @@ function renderChartChips() {
   list.classList.toggle('visible', visible);
   if (!visible) {
     btn.style.display = 'none';
+    if (teachBtn) teachBtn.style.display = 'none';
     if (sep) sep.style.display = 'none';
     drawMapHalos();
     return;
@@ -2764,6 +2769,7 @@ function renderChartChips() {
   }
   count.textContent = selectedSet.size;
   btn.style.display = '';
+  if (teachBtn) teachBtn.style.display = '';
   if (sep) sep.style.display = '';
   drawMapHalos();
 }
@@ -2772,6 +2778,14 @@ function quizChartedTopics() {
   if (selectedSet.size === 0) return;
   const ids = [...selectedSet];
   startQuizNodes(ids);
+}
+
+function copyChartedAgentPrompt(mode, btn) {
+  if (selectedSet.size === 0) return;
+  const names = [...selectedSet]
+    .map(id => (mapNodesById.get(id) || (DATA.nodes || []).find(x => x.id === id))?.topic)
+    .filter(Boolean);
+  if (names.length) copyAgentPrompt(mode, names, btn);
 }
 
 // ── data refresh hook ─────────────────────────────────────────────────────
@@ -2899,7 +2913,6 @@ function openDetailPanel(n) {
        }</div>`;
   const bankHeader = `<p class="panel-label" style="display:flex;align-items:center;justify-content:space-between">
       <span>Question Bank ${n.question_bank ? `(${n.question_bank.length})` : ''}</span>
-      <button class="bank-gen-btn" data-node-id="${escapeHtml(n.id)}" onclick="bankGenerate(event, this)" title="Use the LLM to generate more questions for this topic">+ Generate</button>
     </p>`;
   const bankHTML = (n.question_bank && n.question_bank.length)
     ? bankHeader +
@@ -2908,8 +2921,8 @@ function openDetailPanel(n) {
         <div class="bank-flip-inner">
           <div class="bank-face bank-q">
             ${escapeHtml(q.question)}
-            <span class="bank-hint">tap to reveal · or hold mic and speak your answer</span>
-            <button class="bank-mic" title="Hold to record your spoken answer · release to flip + score"
+            <span class="bank-hint">tap to reveal · or hold mic for spoken self-check</span>
+            <button class="bank-mic" title="Hold to speak your answer · release to transcribe + flip for self-check"
               data-node-id="${escapeHtml(n.id)}" data-q-idx="${idx}"
               onmousedown="bankMicStart(event, this)" onmouseup="bankMicStop(event, this)"
               onmouseleave="bankMicStop(event, this)"
@@ -2932,7 +2945,7 @@ function openDetailPanel(n) {
           </div>
         </div>
       </div>`).join('')
-    : bankHeader + `<p style="font-size:11px;color:#555e7a;margin-top:6px">No questions yet — click <b>+ Generate</b> to create some.</p>`;
+    : bankHeader + `<p style="font-size:11px;color:#555e7a;margin-top:6px">No questions yet — use <b>Teach me in Agent</b> below to study and add cards.</p>`;
   // "Last updated" = last_encountered (most recent commit / conversation
   // touch). Falls back to last_reviewed when the topic has only ever been
   // touched via reviews.
@@ -2962,7 +2975,11 @@ function openDetailPanel(n) {
     ${connHTML}
     ${bankHTML}
     <div class="lessons-section" id="lessons-section-${cssId(n.id)}" data-node-id="${escapeHtml(n.id)}"></div>
-    <button class="panel-quiz-btn" data-action="quiz-node" data-node-id="${escapeHtml(n.id)}">Quiz me on this topic</button>
+    <button class="panel-quiz-btn" data-action="quiz-node" data-node-id="${escapeHtml(n.id)}">Flashcard drill</button>
+    <div style="display:flex;gap:6px;margin-top:6px">
+      <button class="panel-quiz-btn" style="margin-top:0;flex:1;background:#1e2340;border:1px solid #303652" data-action="agent-quiz" data-topic="${escapeHtml(n.topic)}" title="Copy /rocky-quiz prompt for your coding agent">Quiz in Agent</button>
+      <button class="panel-quiz-btn" style="margin-top:0;flex:1;background:#1a2e28;border:1px solid #1d9e75" data-action="agent-teacher" data-topic="${escapeHtml(n.topic)}" title="Copy /rocky-quiz --mode teacher prompt for Socratic walkthrough">Teach in Agent</button>
+    </div>
     <button class="panel-discard-btn" data-id="${escapeHtml(n.id)}" data-topic="${escapeHtml(n.topic)}" onclick="panelDiscardClick(this)" title="Move this topic to the Recycle Bin">🗑 Discard topic</button>`;
   document.getElementById('detail-panel').classList.add('open');
   loadLessonsForTopic(n.id);
@@ -2980,56 +2997,17 @@ function openDetailPanel(n) {
 async function loadLessonsForTopic(nodeId) {
   const root = document.getElementById('lessons-section-' + cssId(nodeId));
   if (!root) return;
-
-  // Capture surface — always rendered first so it's available even before
-  // the lessons list loads (or if the load fails).
-  const captureHtml = `
-    <div class="lesson-capture" data-node-id="${escapeHtml(nodeId)}">
-      <button class="lesson-capture-toggle" data-action="capture-open">+ Capture a study chat</button>
-      <div class="lesson-capture-form">
-        <textarea placeholder="Paste your conversation from ChatGPT / Claude / Gemini / etc. Rocky mines it for new question-bank items and a refined topic description."></textarea>
-        <div class="lesson-capture-actions">
-          <button class="lesson-capture-save" data-action="capture-save">▸ Save lesson</button>
-          <button class="lesson-capture-cancel" data-action="capture-cancel">Cancel</button>
-        </div>
-        <p class="lesson-capture-status"></p>
-      </div>
-      <p class="lesson-capture-hint">Click <b>Teach Me</b> on a question card → chat with your LLM → paste the dialogue here when you're done.</p>
-    </div>`;
-
-  root.innerHTML = `<p class="panel-label">Lessons</p>${captureHtml}<p class="lessons-list-loading" style="font-size:11px;color:#555e7a">Loading…</p>`;
+  root.innerHTML = '';
 
   try {
     const resp = await fetch('/api/topic/lessons?node_id=' + encodeURIComponent(nodeId));
-    if (!resp.ok) throw new Error('http ' + resp.status);
+    if (!resp.ok) return;
     const json = await resp.json();
     const items = json.items || [];
+    if (!items.length) return;
 
-    const loading = root.querySelector('.lessons-list-loading');
-    if (loading) loading.remove();
-
-    if (!items.length) {
-      const empty = document.createElement('p');
-      empty.style.cssText = 'font-size:11px;color:#555e7a;margin-top:4px';
-      empty.textContent = 'No lessons captured yet for this topic.';
-      root.appendChild(empty);
-      return;
-    }
-
-    const labelEl = root.querySelector('.panel-label');
-    if (labelEl) labelEl.textContent = `Lessons (${items.length})`;
-
-    const tmp = document.createElement('div');
-    tmp.innerHTML = items.map(renderLessonRow).join('');
-    while (tmp.firstChild) root.appendChild(tmp.firstChild);
-  } catch (e) {
-    const loading = root.querySelector('.lessons-list-loading');
-    if (loading) loading.remove();
-    const err = document.createElement('p');
-    err.style.cssText = 'font-size:11px;color:#e74c3c;margin-top:4px';
-    err.textContent = 'Failed to load: ' + e;
-    root.appendChild(err);
-  }
+    root.innerHTML = `<p class="panel-label">Captured Lessons (${items.length})</p>${items.map(renderLessonRow).join('')}`;
+  } catch (_) {}
 }
 
 // ── paste-back capture handlers ────────────────────────────────────────────
@@ -3156,6 +3134,8 @@ document.addEventListener('click', (ev) => {
     case 'capture-save':   captureSave(t); break;
     case 'warp-node':      if (t.dataset.nodeId) warpFromPanel(t.dataset.nodeId); break;
     case 'quiz-node':      if (t.dataset.nodeId) startQuizNodes([t.dataset.nodeId]); break;
+    case 'agent-quiz':     if (t.dataset.topic) copyAgentPrompt('quiz', [t.dataset.topic], t); break;
+    case 'agent-teacher':  if (t.dataset.topic) copyAgentPrompt('teacher', [t.dataset.topic], t); break;
   }
 });
 
@@ -3482,7 +3462,9 @@ async function bankMicStop(ev, btn) {
   const q = node?.question_bank?.[qIdx];
   if (!q) { await stopMic(ev); return; }
 
-  // Override the global onTranscript handler set during startMic for this card.
+  // Spoken self-check (ADR 0010): transcribe locally via whisper.cpp, flip the
+  // card, and show the user's spoken words next to the ideal answer so they can
+  // honestly self-score with ✗ / ~ / ✓ / ★ (zero LLM required).
   if (micState.opts && micState.opts.btn === btn) {
     micState.opts.onTranscript = async (transcript) => {
       const t = (transcript || '').trim();
@@ -3491,44 +3473,11 @@ async function bankMicStop(ev, btn) {
         if (hint) { hint.classList.add('error'); hint.textContent = 'Nothing heard — hold the button while speaking.'; }
         return;
       }
-      // Flip to back so the user sees the answer while we evaluate
       card.classList.add('flipped');
       const evalBox = card.querySelector('.bank-eval');
       evalBox.style.display = 'block';
-      evalBox.innerHTML = `<div class="bank-eval-score">Evaluating your answer…</div><div>${escapeHtml(t)}</div>`;
-      try {
-        const r = await fetch('/api/quiz/evaluate', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ node_id: nodeId, question: q.question, answer: t })
-        });
-        if (!r.ok) {
-          if (r.status === 503) {
-            evalBox.innerHTML = `<div class="bank-eval-score" style="color:#e6a817">LLM not available · self-grade below</div><div>${escapeHtml(t)}</div>`;
-          } else {
-            evalBox.innerHTML = `<div class="bank-eval-score" style="color:#e74c3c">Evaluation failed</div><div>${escapeHtml(t)}</div>`;
-          }
-          return;
-        }
-        const data = await r.json();
-        const personalityOn = !!(DATA && DATA.personality && DATA.personality.enabled);
-        const youLabel = personalityOn ? 'Friend' : 'You';
-        const quote = pickRockyQuoteForScore(data.score);
-        const quoteHtml = quote ? `<div class="rocky-quote" style="margin-top:6px">${escapeHtml(quote)}</div>` : '';
-        evalBox.innerHTML = `<div class="bank-eval-score">${scoreLabel(data.score)} · auto-recorded</div>
-          <div><b>${youLabel}:</b> ${escapeHtml(t)}</div>
-          <div style="margin-top:4px"><b>Rocky:</b> ${escapeHtml(data.feedback || '')}</div>
-          ${quoteHtml}`;
-        // The /api/quiz/evaluate endpoint already records the review, so just refresh.
-        await refreshData();
-        const updated = (DATA?.nodes || []).find(x => x.id === nodeId);
-        if (updated && document.getElementById('detail-panel').classList.contains('open')) {
-          // Don't re-open panel mid-eval — would clobber the eval box.
-          // We rely on the next panel open / refresh cycle for the recall update.
-        }
-      } catch (e) {
-        evalBox.innerHTML = `<div class="bank-eval-score" style="color:#e74c3c">Network error</div>`;
-      }
+      evalBox.innerHTML = `<div class="bank-eval-score" style="color:#1d9e75">Your spoken answer · compare above &amp; self-score below</div>
+        <div>${escapeHtml(t)}</div>`;
     };
   }
   await stopMic(ev);
@@ -4736,6 +4685,50 @@ function quizFromQueue() {
   const { nodes } = getFilteredQueueNodes();
   const ids = nodes.slice(0, 5).map(n => n.id);
   if (ids.length) startQuizNodes(ids);
+}
+
+function copyAgentPrompt(mode, topicNames, btn) {
+  const quoted = topicNames.map(t => `"${String(t).replace(/"/g, '\\"')}"`).join(' ');
+  const cmd = mode === 'teacher'
+    ? `/rocky-quiz --mode teacher ${quoted}`
+    : `/rocky-quiz ${quoted}`;
+  const finish = () => {
+    if (!btn) return;
+    const orig = btn.dataset.origLabel || btn.textContent;
+    btn.dataset.origLabel = orig;
+    btn.textContent = '✓ Copied!';
+    setTimeout(() => { btn.textContent = orig; }, 1600);
+  };
+  if (navigator.clipboard && window.isSecureContext) {
+    navigator.clipboard.writeText(cmd).then(finish).catch(() => {
+      const ta = document.createElement('textarea');
+      ta.value = cmd;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand('copy'); } catch (_) {}
+      document.body.removeChild(ta);
+      finish();
+    });
+  } else {
+    const ta = document.createElement('textarea');
+    ta.value = cmd;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand('copy'); } catch (_) {}
+    document.body.removeChild(ta);
+    finish();
+  }
+}
+
+function copyQueueAgentPrompt(mode, btn) {
+  if (!DATA) return;
+  const { nodes } = getFilteredQueueNodes();
+  const names = nodes.slice(0, 5).map(n => n.topic);
+  if (names.length) copyAgentPrompt(mode, names, btn);
 }
 
 // ══════════════════════════════════════════════════════════

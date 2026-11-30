@@ -123,6 +123,12 @@ enum Cmd {
         /// Filter by creation date: today, yesterday, week, month, or a number of days (e.g. 7)
         #[arg(long)]
         since: Option<String>,
+        /// Filter by domain (case-insensitive exact match)
+        #[arg(long)]
+        domain: Option<String>,
+        /// Filter by repository name (case-insensitive exact match)
+        #[arg(long)]
+        repo: Option<String>,
         /// Emit a JSON array (used by the rocky-checkpoint skill for dedup lookup)
         #[arg(long)]
         json: bool,
@@ -260,6 +266,12 @@ enum Cmd {
         /// Maximum number of topics to surface (lowest retrievability first)
         #[arg(long, default_value = "5")]
         limit: usize,
+        /// Filter by domain (case-insensitive exact match)
+        #[arg(long)]
+        domain: Option<String>,
+        /// Filter by repository name (case-insensitive exact match)
+        #[arg(long)]
+        repo: Option<String>,
     },
     /// Read or update the project context summary as JSON.
     /// Used by the /rocky-checkpoint and /rocky-backfill skills to ground topic
@@ -614,15 +626,15 @@ fn run() -> Result<()> {
         }
         Some(Cmd::Inspect { topic }) => inspect_topic(&db, &topic)?,
         Some(Cmd::Stats) => show_stats(&db, &cfg, &p)?,
-        Some(Cmd::List { name, since, json }) => {
+        Some(Cmd::List { name, since, domain, repo, json }) => {
             // `rocky list <name>` is the human-friendly alias for `rocky topic <name>`:
             // both emit the single-topic full-detail JSON the rocky-quiz skill consumes.
             if let Some(n) = name {
                 emit_topic_json(&db, &n)?;
             } else if json {
-                emit_topics_json(&db, since.as_deref())?;
+                emit_topics_json(&db, since.as_deref(), domain.as_deref(), repo.as_deref())?;
             } else {
-                list_topics(&db, since.as_deref())?;
+                list_topics(&db, since.as_deref(), domain.as_deref(), repo.as_deref())?;
             }
         }
         Some(Cmd::AddTopic { name, description, domain, kind, context, commit, score }) => {
@@ -645,7 +657,9 @@ fn run() -> Result<()> {
                 emit_checkpoint_history_json(limit, all_authors)?
             }
         },
-        Some(Cmd::Due { limit }) => emit_due_json(&db, limit)?,
+        Some(Cmd::Due { limit, domain, repo }) => {
+            emit_due_json(&db, limit, domain.as_deref(), repo.as_deref())?;
+        }
         Some(Cmd::Topic { name }) => emit_topic_json(&db, &name)?,
         Some(Cmd::AddQuestion { topic, question, answer, clue }) => {
             run_add_question(&db, &topic, &question, &answer, &clue)?;
@@ -888,7 +902,29 @@ fn parse_since_days(since: &str) -> Option<i64> {
     }
 }
 
-fn list_topics(db: &Db, since: Option<&str>) -> Result<()> {
+fn matches_domain_and_repo(n: &node::Node, domain: Option<&str>, repo: Option<&str>) -> bool {
+    if let Some(d) = domain {
+        if !n.domain.eq_ignore_ascii_case(d.trim()) {
+            return false;
+        }
+    }
+    if let Some(r) = repo {
+        let target = r.trim();
+        let in_repos = n.repos.iter().any(|x| x.eq_ignore_ascii_case(target));
+        let in_repo = n.repo.eq_ignore_ascii_case(target);
+        if !in_repos && !in_repo {
+            return false;
+        }
+    }
+    true
+}
+
+fn list_topics(
+    db: &Db,
+    since: Option<&str>,
+    domain: Option<&str>,
+    repo: Option<&str>,
+) -> Result<()> {
     print_header();
     let cutoff: Option<chrono::NaiveDate> = since.and_then(parse_since_days).map(|days| {
         chrono::Local::now().date_naive() - chrono::Duration::days(days)
@@ -898,6 +934,7 @@ fn list_topics(db: &Db, since: Option<&str>) -> Result<()> {
         .into_iter()
         .filter(|n| !n.kind.is_domain())
         .filter(|n| cutoff.is_none_or(|c| n.created_at >= c))
+        .filter(|n| matches_domain_and_repo(n, domain, repo))
         .collect();
 
     if nodes.is_empty() {
@@ -3209,7 +3246,12 @@ fn node_to_json(db: &Db, n: &node::Node) -> serde_json::Value {
     })
 }
 
-fn emit_topics_json(db: &Db, since: Option<&str>) -> Result<()> {
+fn emit_topics_json(
+    db: &Db,
+    since: Option<&str>,
+    domain: Option<&str>,
+    repo: Option<&str>,
+) -> Result<()> {
     let cutoff: Option<chrono::NaiveDate> = since.and_then(parse_since_days).map(|days| {
         chrono::Local::now().date_naive() - chrono::Duration::days(days)
     });
@@ -3217,6 +3259,7 @@ fn emit_topics_json(db: &Db, since: Option<&str>) -> Result<()> {
         .into_iter()
         .filter(|n| !n.kind.is_domain())
         .filter(|n| cutoff.is_none_or(|c| n.created_at >= c))
+        .filter(|n| matches_domain_and_repo(n, domain, repo))
         .map(|n| node_to_json(db, &n))
         .collect();
     println!("{}", serde_json::to_string_pretty(&nodes)?);
@@ -3419,11 +3462,17 @@ fn run_add_topic(
     Ok(())
 }
 
-fn emit_due_json(db: &Db, limit: usize) -> Result<()> {
+fn emit_due_json(
+    db: &Db,
+    limit: usize,
+    domain: Option<&str>,
+    repo: Option<&str>,
+) -> Result<()> {
     // Rank by recall_now ascending (lowest first = most urgent to drill).
     let mut scored: Vec<(f64, node::Node)> = db.all_nodes()?
         .into_iter()
         .filter(|n| !n.kind.is_domain())
+        .filter(|n| matches_domain_and_repo(n, domain, repo))
         .map(|n| {
             let (_, _, recall) = db.node_recall(&n);
             (recall, n)

@@ -338,17 +338,17 @@
       {
         from: 'grace_topic', to: 'known_topic',
         flows: ['all', 'review'],
-        screen: 'rocky view (Quiz Modal / Detail Panel) / /rocky-quiz',
-        uiElement: 'POST /api/quiz/assess | POST /api/quiz/evaluate (score >= 0.65)',
-        label: 'Quiz pass (score ≥ 0.65)\nrecord_quiz_review_full()',
+        screen: 'rocky view (Flashcard Drill / Spoken Self-Check) / /rocky-quiz (--mode quiz | teacher)',
+        uiElement: 'POST /api/quiz/assess (✗ ~ ✓ ★) | rocky review --score >= 0.65',
+        label: 'Quiz / Self-check pass (≥ 0.65)\nrecord_quiz_review_full()',
         detail: 'Ends 48h grace period (review_count > 0), increases FSRS stability, lowers difficulty, inserts review row, and pushes recall_now >= 0.60.',
       },
       {
         from: 'grace_topic', to: 'gap_topic',
         flows: ['all', 'review'],
-        screen: 'rocky view (Quiz Modal) / /rocky-quiz',
-        uiElement: 'POST /api/quiz/assess | POST /api/quiz/evaluate (score < 0.40)',
-        label: 'Quiz miss (score < 0.40)\nrecord_quiz_review_full()',
+        screen: 'rocky view (Flashcard Drill / Spoken Self-Check) / /rocky-quiz',
+        uiElement: 'POST /api/quiz/assess (✗) | rocky review --score < 0.40',
+        label: 'Quiz / Self-check miss (< 0.40)\nrecord_quiz_review_full()',
         detail: 'Drops mastery below 0.30 and reduces stability (never increasing stability on failure), surfacing the topic at the top of Review Queue.',
       },
       {
@@ -378,10 +378,10 @@
       {
         from: 'gap_topic', to: 'lesson_enriched',
         flows: ['all', 'review'],
-        screen: 'rocky view (Topic Detail Panel -> Capture a study chat)',
-        uiElement: 'POST /api/lessons (ingest_lesson -> Teacher::enrich_topic_from_conversation)',
-        label: 'Capture study chat\nPOST /api/lessons',
-        detail: 'Validates node_id, persists raw conversation to lessons table, runs LLM enrichment to refine description and append deduplicated question_bank items.',
+        screen: 'rocky view (Teach in Agent handoff) -> /rocky-quiz --mode teacher',
+        uiElement: 'copyAgentPrompt("teacher") -> rocky add-question + rocky review',
+        label: 'Teach in Agent\n/rocky-quiz --mode teacher',
+        detail: 'User copies curated topics from rocky view into AGY / Claude Code / OpenCode, walks through mental models with live repo context, and saves new question_bank cards via rocky add-question.',
       },
       {
         from: 'lesson_enriched', to: 'known_topic',
