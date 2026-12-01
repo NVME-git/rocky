@@ -2,7 +2,12 @@
 title: "References & Research"
 order: 11
 ---
-Rocky's design is informed by research and practitioner perspectives on learning, memory, and the impact of AI on technical skill. This section collects sources that shaped features or prompted new thinking.
+Rocky's design is informed by research and practitioner perspectives on learning, memory, and the impact of AI on technical skill. This section collects both Rocky's internal architecture decisions and external sources that shaped features.
+
+## Architecture Decisions & State Machine
+
+- **[Architecture Decision Records (ADR 0001–0010)](https://github.com/NVME-git/rocky/blob/main/docs/decisions.md)** — Nygard-format records explaining *why* Rocky is built the way it is, including [ADR 0010 (Zero-LLM Atlas UI, Spoken Self-Check & Agent Quiz/Teacher/Feynman Handoff)](https://github.com/NVME-git/rocky/blob/main/docs/decisions/0010-zero-llm-atlas-and-agent-quiz-handoff.md).
+- **[Interactive PKG & PromptIQ State Machine](https://github.com/NVME-git/rocky/blob/main/docs/rocky_state_machine.html)** — draggable state diagram covering commit ingestion, 48h grace period, FSRS decay, self-check & agent handoff, Recycle Bin, backup/sync, and PromptIQ.
 
 ---
 

@@ -2,7 +2,7 @@
 title: "Demo"
 order: 9
 ---
-A real Rocky session, end to end — `rocky install claude-all`, work with the agent, `/rocky-checkpoint`, then open `rocky view` and watch the IQ banner climb.
+A real Rocky session, end to end — `rocky install all`, work with your coding agent, `/rocky-review`, then open `rocky view` (zero API key required) and watch the IQ banner climb.
 
 ```youtube
 PLACEHOLDER
@@ -24,7 +24,7 @@ This is where you can keep track of your learning KPIs that matter:
 - Recently added topics from agent sessions.
 - Topics due to be reviewed as determined by the FSRS system.
 - Domain health: Your strongest and most improved domains.
-- Topics that appear accross projects you are working on.
+- Topics that appear across projects you are working on.
 
 ![Dashboard](screenshots/rocky-dashboard.png)
 
@@ -75,7 +75,7 @@ Take **Idempotent Ingest by File Hash** — a topic Rocky extracted from a commi
 
 ![Lessons](screenshots/rocky-lessons.png)
 
-**3. Lessons.** Want to go deeper? *Capture a study chat*: click **Teach Me**, chat with your LLM, paste the dialogue back. Rocky pins it to the topic so the conversation that taught you something resurfaces next time recall fades.
+**3. Agent Handoff (Quiz · Teach · Feynman).** Want to go deeper with live repo context? Click **Quiz**, **Teach**, or **Feynman** on the dossier to copy `/rocky-quiz --mode teacher` (Socratic walkthrough) or `--mode feynman` (explain without jargon) straight into AGY, Claude Code, or OpenCode. The agent records your score and any new question cards back to your PKG automatically.
 
 </div>
 </div>
@@ -84,9 +84,9 @@ Take **Idempotent Ingest by File Hash** — a topic Rocky extracted from a commi
 
 When you'd rather not roam the map, the Queue brings everything to you — every topic that's slipping, across every session and every project you've ever worked in, ranked by what Rocky thinks you've forgotten most.
 
-- One unified queue across **all** your sessions and projects — no per-repo silos.
+- One unified queue across **all** your sessions and projects — filterable by domain, project, recall band, or 48h grace period.
 - Ordered by `recall_now` (retrievability × mastery), weakest first.
-- **Quiz top 5** is one click — the most direct path from "open the app" to "start drilling".
-- Same 🎤 voice answers, same local `whisper.cpp` transcription.
+- **Flashcards (5)** launches an instant zero-LLM self-check drill (with 🎤 spoken self-check via local `whisper.cpp`).
+- **Copy Agent Quiz**, **Copy Teacher**, and **Copy Feynman** hand your curated top 5 straight to your coding agent.
 
 ![Review Queue](screenshots/rocky-queue.png)
