@@ -76,7 +76,7 @@ Three steps. The first one is *work normally*.
        Projects, Saga timelapse, and one-click "Quiz / Teach in Agent" handoff.
 ```
 
-Deep Socratic quizzes & Teacher Mode in your coding agent: type `/rocky-quiz` or `/rocky-quiz --mode teacher` (or paste a curated handoff copied from `rocky view`).
+Deep Socratic quizzes, Teacher Mode, and Feynman Mode (explain without jargon) in your coding agent: type `/rocky-quiz`, `/rocky-quiz --mode teacher`, or `/rocky-quiz --mode feynman` (or paste a curated handoff copied from `rocky view`).
 Adopting Rocky on an existing repo: type `/rocky-backfill` once.
 
 For **CI / automation**, prefer the underlying skills directly: call `/rocky-checkpoint` after every push, and `/rocky-promptiq` on a slower cadence (e.g., weekly cron). `/rocky-review` is built for interactive wrap-ups; in CI it makes a single failure look like two.
@@ -87,7 +87,7 @@ For **CI / automation**, prefer the underlying skills directly: call `/rocky-che
 
 | Surface | What it does |
 |---|---|
-| **Agent skills** | The five `/rocky-*` skills (AGY, Claude Code, OpenCode, or `.agents/skills/`) handle extraction, Socratic quizzing (`--mode quiz` & `--mode teacher`), backfill, and PromptIQ rescoring — using your existing agent with zero extra API keys |
+| **Agent skills** | The five `/rocky-*` skills (AGY, Claude Code, OpenCode, or `.agents/skills/`) handle extraction, Socratic quizzing (`--mode quiz`, `--mode teacher`, `--mode feynman`), backfill, and PromptIQ rescoring — using your existing agent with zero extra API keys |
 | **`rocky view`** (web UI) | Zero-LLM visual atlas — Dashboard, Knowledge Map, Review Queue, instant Anki flashcards + spoken self-check (local `whisper.cpp`), Saga timelapse, and one-click Agent Handoff |
 | **Obsidian export** | Markdown notes with Dataview dashboards in your vault |
 | **CLI** | All the primitives the skills compose (`due`, `list --domain/--repo`, `review`, `add-question`, `sync`) |

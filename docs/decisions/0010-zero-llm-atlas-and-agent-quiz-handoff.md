@@ -42,6 +42,7 @@ Concretely:
 3. **Upgrade `/rocky-quiz` (`skills/rocky-quiz/SKILL.md`) with explicit modes & curated topic lists:**
    - Support **curated topic lists** (explicit topic names/IDs, `--domain <D>`, `--repo <R>`) in addition to the default weakest-first `rocky due --limit 3`.
    - Support **`--mode teacher`** (Socratic teaching: explain the mental model using live repo context first, check intuition with targeted follow-ups, fill gaps, then persist via `rocky record-review` and optionally `rocky add-question`).
+   - Support **`--mode feynman`** (Feynman Technique: user explains the topic in plain English without jargon while the agent plays a sharp curious student probing hand-waving and blind spots, then records honest mastery via `rocky review` and optional `rocky add-question`).
    - Support **`--mode quiz`** (default: cold recall question first, grade free-text answer, record review).
 4. **Keep standalone CLI (`rocky diff`, `rocky quiz`) intact for non-agent users:**
    - `Teacher` (`src/teacher.rs`) remains available for standalone CLI commands when a user explicitly configures Ollama or `ANTHROPIC_API_KEY`, but `rocky view` no longer constructs or depends on `Teacher`.

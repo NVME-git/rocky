@@ -87,13 +87,14 @@ The **Saga** tab is a cinematic timelapse of your knowledge graph growing over t
 
 ---
 
-## Step 4: Deep Socratic Quiz & Teacher Mode in your Agent
+## Step 4: Deep Socratic Quiz, Teacher Mode & Feynman Mode in your Agent
 
 Paste a handoff from `rocky view` — or invoke `/rocky-quiz` directly inside AGY, Claude Code, or OpenCode:
 
 ```text
 /rocky-quiz                                          # 3 weakest topics (Quiz Mode)
 /rocky-quiz --mode teacher "SQLite WAL Mode"         # Socratic Teacher Mode with live repo context
+/rocky-quiz --mode feynman "SQLite WAL Mode"         # Feynman Mode: teach the agent in plain English without jargon
 /rocky-quiz --domain Security --repo rocky           # filtered drill
 ```
 

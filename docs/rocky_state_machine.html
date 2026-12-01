@@ -338,7 +338,7 @@
       {
         from: 'grace_topic', to: 'known_topic',
         flows: ['all', 'review'],
-        screen: 'rocky view (Flashcard Drill / Spoken Self-Check) / /rocky-quiz (--mode quiz | teacher)',
+        screen: 'rocky view (Flashcard Drill / Spoken Self-Check) / /rocky-quiz (--mode quiz | teacher | feynman)',
         uiElement: 'POST /api/quiz/assess (✗ ~ ✓ ★) | rocky review --score >= 0.65',
         label: 'Quiz / Self-check pass (≥ 0.65)\nrecord_quiz_review_full()',
         detail: 'Ends 48h grace period (review_count > 0), increases FSRS stability, lowers difficulty, inserts review row, and pushes recall_now >= 0.60.',

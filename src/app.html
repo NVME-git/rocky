@@ -927,7 +927,8 @@ a.nav-btn:hover{color:#e2e8f0}
     <span class="qt-count" id="queue-count">— topics</span>
     <button onclick="quizFromQueue()" title="Instant zero-LLM flashcard drill on top 5 filtered topics">Flashcards (5)</button>
     <button onclick="copyQueueAgentPrompt('quiz', this)" title="Copy /rocky-quiz prompt for top 5 filtered topics to paste in AGY / Claude Code / OpenCode">Copy Agent Quiz</button>
-    <button onclick="copyQueueAgentPrompt('teacher', this)" title="Copy /rocky-quiz --mode teacher prompt for top 5 filtered topics">Copy Teacher Prompt</button>
+    <button onclick="copyQueueAgentPrompt('teacher', this)" title="Copy /rocky-quiz --mode teacher prompt for top 5 filtered topics">Copy Teacher</button>
+    <button onclick="copyQueueAgentPrompt('feynman', this)" title="Copy /rocky-quiz --mode feynman prompt — teach the agent in plain English without jargon">Copy Feynman</button>
     <div id="queue-feedback" class="queue-toolbar-feedback"></div>
   </div>
   <div class="queue-table" id="queue-table"></div>
@@ -955,7 +956,8 @@ a.nav-btn:hover{color:#e2e8f0}
       <span>📍 Chart</span>
     </label>
     <button id="chart-quiz-btn" onclick="quizChartedTopics()" title="Flashcard drill on every charted topic" style="display:none">Flashcards <span id="chart-quiz-count">0</span></button>
-    <button id="chart-teach-btn" onclick="copyChartedAgentPrompt('teacher', this)" title="Copy /rocky-quiz --mode teacher prompt for every charted topic" style="display:none">Teach in Agent</button>
+    <button id="chart-teach-btn" onclick="copyChartedAgentPrompt('teacher', this)" title="Copy /rocky-quiz --mode teacher prompt for every charted topic" style="display:none">Teach</button>
+    <button id="chart-feynman-btn" onclick="copyChartedAgentPrompt('feynman', this)" title="Copy /rocky-quiz --mode feynman prompt — explain charted topics without jargon" style="display:none">Feynman</button>
     <span class="warp-sep" id="chart-sep" style="display:none"></span>
     <button class="warp-btn warp-home" onclick="warpHome()" title="Warp to you (centre of the map)">
       <span class="warp-dot"></span><span>You</span>
@@ -2736,6 +2738,7 @@ function renderChartChips() {
   const list = document.getElementById('chart-list');
   const btn  = document.getElementById('chart-quiz-btn');
   const teachBtn = document.getElementById('chart-teach-btn');
+  const feynmanBtn = document.getElementById('chart-feynman-btn');
   const sep  = document.getElementById('chart-sep');
   const count = document.getElementById('chart-quiz-count');
   if (!list || !btn) return;
@@ -2745,6 +2748,7 @@ function renderChartChips() {
   if (!visible) {
     btn.style.display = 'none';
     if (teachBtn) teachBtn.style.display = 'none';
+    if (feynmanBtn) feynmanBtn.style.display = 'none';
     if (sep) sep.style.display = 'none';
     drawMapHalos();
     return;
@@ -2770,6 +2774,7 @@ function renderChartChips() {
   count.textContent = selectedSet.size;
   btn.style.display = '';
   if (teachBtn) teachBtn.style.display = '';
+  if (feynmanBtn) feynmanBtn.style.display = '';
   if (sep) sep.style.display = '';
   drawMapHalos();
 }
@@ -2977,8 +2982,9 @@ function openDetailPanel(n) {
     <div class="lessons-section" id="lessons-section-${cssId(n.id)}" data-node-id="${escapeHtml(n.id)}"></div>
     <button class="panel-quiz-btn" data-action="quiz-node" data-node-id="${escapeHtml(n.id)}">Flashcard drill</button>
     <div style="display:flex;gap:6px;margin-top:6px">
-      <button class="panel-quiz-btn" style="margin-top:0;flex:1;background:#1e2340;border:1px solid #303652" data-action="agent-quiz" data-topic="${escapeHtml(n.topic)}" title="Copy /rocky-quiz prompt for your coding agent">Quiz in Agent</button>
-      <button class="panel-quiz-btn" style="margin-top:0;flex:1;background:#1a2e28;border:1px solid #1d9e75" data-action="agent-teacher" data-topic="${escapeHtml(n.topic)}" title="Copy /rocky-quiz --mode teacher prompt for Socratic walkthrough">Teach in Agent</button>
+      <button class="panel-quiz-btn" style="margin-top:0;flex:1;background:#1e2340;border:1px solid #303652" data-action="agent-quiz" data-topic="${escapeHtml(n.topic)}" title="Copy /rocky-quiz prompt for your coding agent">Quiz</button>
+      <button class="panel-quiz-btn" style="margin-top:0;flex:1;background:#1a2e28;border:1px solid #1d9e75" data-action="agent-teacher" data-topic="${escapeHtml(n.topic)}" title="Copy /rocky-quiz --mode teacher prompt for Socratic walkthrough">Teach</button>
+      <button class="panel-quiz-btn" style="margin-top:0;flex:1;background:#2b233a;border:1px solid #8b6cd9" data-action="agent-feynman" data-topic="${escapeHtml(n.topic)}" title="Copy /rocky-quiz --mode feynman prompt — explain this topic without jargon">Feynman</button>
     </div>
     <button class="panel-discard-btn" data-id="${escapeHtml(n.id)}" data-topic="${escapeHtml(n.topic)}" onclick="panelDiscardClick(this)" title="Move this topic to the Recycle Bin">🗑 Discard topic</button>`;
   document.getElementById('detail-panel').classList.add('open');
@@ -3136,6 +3142,7 @@ document.addEventListener('click', (ev) => {
     case 'quiz-node':      if (t.dataset.nodeId) startQuizNodes([t.dataset.nodeId]); break;
     case 'agent-quiz':     if (t.dataset.topic) copyAgentPrompt('quiz', [t.dataset.topic], t); break;
     case 'agent-teacher':  if (t.dataset.topic) copyAgentPrompt('teacher', [t.dataset.topic], t); break;
+    case 'agent-feynman':  if (t.dataset.topic) copyAgentPrompt('feynman', [t.dataset.topic], t); break;
   }
 });
 
@@ -4691,7 +4698,9 @@ function copyAgentPrompt(mode, topicNames, btn) {
   const quoted = topicNames.map(t => `"${String(t).replace(/"/g, '\\"')}"`).join(' ');
   const cmd = mode === 'teacher'
     ? `/rocky-quiz --mode teacher ${quoted}`
-    : `/rocky-quiz ${quoted}`;
+    : mode === 'feynman'
+      ? `/rocky-quiz --mode feynman ${quoted}`
+      : `/rocky-quiz ${quoted}`;
   const finish = () => {
     if (!btn) return;
     const orig = btn.dataset.origLabel || btn.textContent;
