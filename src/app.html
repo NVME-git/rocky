@@ -906,15 +906,18 @@ a.nav-btn:hover{color:#e2e8f0}
     <select id="queue-sort" onchange="renderQueue()">
       <option value="recent" selected>Most recently added</option>
       <option value="recall">Lowest recall first</option>
+      <option value="frontier">Most connected to Known</option>
       <option value="reviews">Fewest reviews</option>
       <option value="alpha">Alphabetical</option>
     </select>
     <label style="font-size:11px;color:#555e7a">Filter</label>
     <select id="queue-filter" onchange="renderQueue()">
       <option value="all">All topics</option>
+      <option value="frontier">🧭 Frontier (next to Known)</option>
       <option value="due">Due (recall &lt; 70%)</option>
       <option value="critical">Critical (recall &lt; 40%)</option>
       <option value="grace">In grace period (⏳ 48h)</option>
+      <option value="known">✓ Known (recall ≥ 60%)</option>
     </select>
     <label style="font-size:11px;color:#555e7a">Domain</label>
     <select id="queue-domain" onchange="renderQueue()">
@@ -966,12 +969,13 @@ a.nav-btn:hover{color:#e2e8f0}
     <div id="warp-stars"></div>
     <span class="warp-sep"></span>
     <button class="warp-btn warp-back-btn" onclick="warpBack()" title="Previous location" id="warp-back-btn">← back</button>
-    <select id="map-status-filter" onchange="setMapStatusFilter(this.value)" title="Spotlight topics by recall or 48h grace status">
+    <select id="map-status-filter" onchange="setMapStatusFilter(this.value)" title="Spotlight topics by recall, frontier, or 48h grace status">
       <option value="">All states</option>
+      <option value="frontier">🧭 Frontier (next to Known)</option>
       <option value="due">Due (&lt; 70%)</option>
       <option value="gap">Critical (&lt; 40%)</option>
       <option value="grace">⏳ Grace (48h)</option>
-      <option value="known">Known (≥ 70%)</option>
+      <option value="known">Known (≥ 60%)</option>
     </select>
     <select id="map-project-filter" onchange="setMapProjectFilter(this.value)" title="Dim topics outside the selected project">
       <option value="">All projects</option>
@@ -2326,14 +2330,16 @@ function applyDimAndHighlight() {
         && (n.repo || '') !== mapProjectFilter) {
       alpha = Math.min(alpha, 0.18);
     }
-    // Status / grace filter — spotlight topics matching the chosen recall/grace bucket.
+    // Status / grace / frontier filter — spotlight topics matching the chosen bucket.
     if (mapStatusFilter && n && n.kind !== 'domain' && n.kind !== 'user') {
       const r = n.recall_now || 0;
+      const frontier = mapStatusFilter === 'frontier' ? buildFrontierMap() : null;
       const matchesStatus =
+        (mapStatusFilter === 'frontier' && frontier && frontier.has(n.id)) ||
         (mapStatusFilter === 'due' && r < 0.7) ||
         (mapStatusFilter === 'gap' && r < 0.4) ||
         (mapStatusFilter === 'grace' && !!n.in_grace_period) ||
-        (mapStatusFilter === 'known' && r >= 0.7);
+        (mapStatusFilter === 'known' && r >= 0.6);
       if (!matchesStatus) alpha = Math.min(alpha, 0.16);
     }
     sprite.gfx.alpha = alpha;
@@ -4530,18 +4536,52 @@ function fillDomainSelect(selectEl) {
   if (domains.includes(current)) selectEl.value = current;
 }
 
+// Zone of Proximal Development map: weak/fading topics (recall < 0.60) that
+// share at least one concept edge with a Known topic (recall >= 0.60).
+// Returns Map<nodeId, string[]> of connected Known topic names.
+function buildFrontierMap() {
+  const out = new Map();
+  if (!DATA || !DATA.nodes || !DATA.edges) return out;
+  const byId = new Map();
+  for (const n of DATA.nodes) {
+    if (n.kind !== 'domain' && n.kind !== 'user') byId.set(n.id, n);
+  }
+  for (const e of DATA.edges) {
+    const sId = typeof e.source === 'object' ? e.source.id : e.source;
+    const tId = typeof e.target === 'object' ? e.target.id : e.target;
+    const a = byId.get(sId);
+    const b = byId.get(tId);
+    if (!a || !b) continue;
+    const aKnown = (a.recall_now || 0) >= 0.6;
+    const bKnown = (b.recall_now || 0) >= 0.6;
+    if (aKnown && !bKnown) {
+      const list = out.get(b.id) || [];
+      if (!list.includes(a.topic)) list.push(a.topic);
+      out.set(b.id, list);
+    } else if (bKnown && !aKnown) {
+      const list = out.get(a.id) || [];
+      if (!list.includes(b.topic)) list.push(b.topic);
+      out.set(a.id, list);
+    }
+  }
+  return out;
+}
+
 function getFilteredQueueNodes() {
-  if (!DATA) return { nodes: [], sortBy: 'recent' };
+  if (!DATA) return { nodes: [], sortBy: 'recent', frontierMap: new Map() };
   const sortBy  = document.getElementById('queue-sort')?.value || 'recent';
   const filter  = document.getElementById('queue-filter')?.value || 'all';
   const domain  = document.getElementById('queue-domain')?.value || '';
   const project = document.getElementById('queue-project')?.value || '';
   const search  = (document.getElementById('queue-search')?.value || '').trim().toLowerCase();
+  const frontierMap = buildFrontierMap();
 
   let nodes = DATA.nodes.filter(n => n.kind !== 'domain' && n.kind !== 'user');
+  if (filter === 'frontier') nodes = nodes.filter(n => frontierMap.has(n.id));
   if (filter === 'due')      nodes = nodes.filter(n => n.recall_now < 0.7);
   if (filter === 'critical') nodes = nodes.filter(n => n.recall_now < 0.4);
   if (filter === 'grace')    nodes = nodes.filter(n => !!n.in_grace_period);
+  if (filter === 'known')    nodes = nodes.filter(n => (n.recall_now || 0) >= 0.6);
   if (domain)                nodes = nodes.filter(n => (n.domain || 'Other') === domain);
   if (project)               nodes = nodes.filter(n => (n.repo || '') === project);
   if (search) {
@@ -4553,19 +4593,23 @@ function getFilteredQueueNodes() {
     );
   }
 
-  if (sortBy === 'recall')       nodes.sort((a, b) => a.recall_now - b.recall_now);
-  else if (sortBy === 'recent')  nodes.sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
-  else if (sortBy === 'reviews') nodes.sort((a, b) => (a.review_count || 0) - (b.review_count || 0));
-  else if (sortBy === 'alpha')   nodes.sort((a, b) => a.topic.localeCompare(b.topic));
+  if (sortBy === 'recall')        nodes.sort((a, b) => a.recall_now - b.recall_now);
+  else if (sortBy === 'frontier') nodes.sort((a, b) => {
+    const diff = (frontierMap.get(b.id)?.length || 0) - (frontierMap.get(a.id)?.length || 0);
+    return diff !== 0 ? diff : (a.recall_now || 0) - (b.recall_now || 0);
+  });
+  else if (sortBy === 'recent')   nodes.sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
+  else if (sortBy === 'reviews')  nodes.sort((a, b) => (a.review_count || 0) - (b.review_count || 0));
+  else if (sortBy === 'alpha')    nodes.sort((a, b) => a.topic.localeCompare(b.topic));
 
-  return { nodes, sortBy };
+  return { nodes, sortBy, frontierMap };
 }
 
 function renderQueue() {
   if (!DATA) return;
   fillProjectSelect(document.getElementById('queue-project'));
   fillDomainSelect(document.getElementById('queue-domain'));
-  const { nodes, sortBy } = getFilteredQueueNodes();
+  const { nodes, sortBy, frontierMap } = getFilteredQueueNodes();
 
   document.getElementById('queue-count').textContent = nodes.length + ' topics';
 
@@ -4573,6 +4617,11 @@ function renderQueue() {
   // list collapses into a few skim-able sections. Keys are sortable strings
   // for stable ordering; labels are user-facing.
   const bucketOf = (n) => {
+    if (sortBy === 'frontier') {
+      const kCount = frontierMap.get(n.id)?.length || 0;
+      const key = String(99 - Math.min(99, kCount)).padStart(2, '0');
+      return { key, label: kCount > 0 ? `Adjacent to ${kCount} Known topic${kCount === 1 ? '' : 's'}` : 'Not adjacent to Known' };
+    }
     if (sortBy === 'recall') {
       const pct = Math.floor((n.recall_now || 0) * 100);
       const lo = Math.min(95, Math.floor(pct / 5) * 5);
@@ -4668,6 +4717,10 @@ function renderQueue() {
     card.setAttribute('tabindex', '0');
     card.onclick = () => quizOne(n.id, n.topic);
     card.onkeydown = (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); quizOne(n.id, n.topic); } };
+    const knownPeers = frontierMap.get(n.id) || [];
+    const frontierHtml = knownPeers.length
+      ? `<span class="qc-last" style="color:#1d9e75" title="Connected to Known: ${escapeHtml(knownPeers.join(', '))}">↳ next to ${escapeHtml(knownPeers[0])}${knownPeers.length > 1 ? ` (+${knownPeers.length - 1})` : ''}</span>`
+      : '';
     card.innerHTML = `
       <button class="qc-discard" title="Discard — moves to Recycle Bin"
         data-id="${escapeHtml(n.id)}" data-topic="${escapeHtml(n.topic)}"
@@ -4682,6 +4735,7 @@ function renderQueue() {
         ${reviewsHtml}
         <span class="qc-trend" title="${escapeHtml(trendTitle)}">${trend}</span>
       </span>
+      ${frontierHtml}
       ${lastHtml}`;
     bucketGrid.appendChild(card);
   }

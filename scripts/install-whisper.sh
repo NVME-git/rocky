@@ -44,11 +44,11 @@ done
 
 C_DIM='\033[2m'; C_OK='\033[1;32m'; C_WARN='\033[1;33m'; C_ERR='\033[1;31m'
 C_HDR='\033[1;36m'; C_RST='\033[0m'
-log()  { [[ $QUIET -eq 1 ]] || printf "${C_DIM}  %s${C_RST}\n" "$*"; }
-hdr()  { [[ $QUIET -eq 1 ]] || printf "\n${C_HDR}▶ %s${C_RST}\n" "$*"; }
-ok()   { [[ $QUIET -eq 1 ]] || printf "${C_OK}✓${C_RST} %s\n" "$*"; }
-warn() {                       printf "${C_WARN}!${C_RST} %s\n" "$*" >&2; }
-fail() {                       printf "${C_ERR}✗${C_RST} %s\n" "$*" >&2; exit 1; }
+log()  { [[ $QUIET -eq 1 ]] || printf '%b  %s%b\n' "$C_DIM" "$*" "$C_RST"; }
+hdr()  { [[ $QUIET -eq 1 ]] || printf '\n%b▶ %s%b\n' "$C_HDR" "$*" "$C_RST"; }
+ok()   { [[ $QUIET -eq 1 ]] || printf '%b✓%b %s\n' "$C_OK" "$C_RST" "$*"; }
+warn() {                       printf '%b!%b %s\n' "$C_WARN" "$C_RST" "$*" >&2; }
+fail() {                       printf '%b✗%b %s\n' "$C_ERR" "$C_RST" "$*" >&2; exit 1; }
 
 confirm() {
   [[ $ASSUME_YES -eq 1 ]] && return 0
@@ -201,6 +201,6 @@ else
   warn "$BINARY_PATH did not respond cleanly to --help — Rocky may still work, but check the binary."
 fi
 
-printf "\n${C_OK}✓ Voice setup complete.${C_RST}\n"
-printf "  Try: ${C_HDR}rocky view${C_RST} → click the 🎤 button next to the answer box.\n"
-printf "  Or:  ${C_HDR}rocky quiz --voice${C_RST} for a fully hands-free CLI session.\n\n"
+printf '\n%b✓ Voice setup complete.%b\n' "$C_OK" "$C_RST"
+printf '  Try: %blocky view%b → hold the 🎤 button on any Question Bank card for spoken self-check.\n' "$C_HDR" "$C_RST"
+printf '  Or:  %blocky quiz --voice%b for a fully hands-free CLI session.\n\n' "$C_HDR" "$C_RST"

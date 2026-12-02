@@ -20,7 +20,7 @@ The motivation: a single commit message like *"feat: rotate refresh tokens"* is 
 
 ### Inspecting, curating & drilling
 
-`rocky view` is the zero-LLM visual atlas — see **Quick Start → Step 3** for screenshots. Use it to explore the Knowledge Map, filter the Review Queue, run fast Anki flashcards + spoken self-check (`✗ / ~ / ✓ / ★`), and copy curated `/rocky-quiz` or `/rocky-quiz --mode teacher` handoffs into your coding agent whenever you want deep Socratic teaching with live codebase context.
+`rocky view` is the zero-LLM visual atlas — see **Quick Start → Step 3** for screenshots. Use it to explore the Knowledge Map, filter the Review Queue (including **🧭 Frontier** to find weak topics directly connected to concepts you already know well), run fast Anki flashcards + spoken self-check (`✗ / ~ / ✓ / ★`), and copy curated `/rocky-quiz`, `--mode teacher`, or `--mode feynman` handoffs into your coding agent whenever you want deep Socratic teaching with live codebase context.
 
 ### Cross-project dedup
 

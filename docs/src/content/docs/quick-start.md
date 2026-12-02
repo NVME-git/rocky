@@ -79,7 +79,7 @@ Interactive 2-hop "wormhole" graph — bounded to ~28 nodes on screen at a time 
 
 ### Review Queue
 
-Searchable, filterable list of every topic (by domain, project, recall band, or 48h grace period). One click launches **Flashcards (5)** or copies a curated **Agent Quiz** / **Teacher Prompt**.
+Searchable, filterable list of every topic (by domain, project, recall band, **🧭 Frontier (next to Known)**, or 48h grace period). Use **Frontier** + **Most connected to Known** to surface weak topics sitting directly on the edge of concepts you already own (with `↳ next to <Known Topic>` badges). One click launches **Flashcards (5)** or copies a curated **Agent Quiz** / **Teacher** / **Feynman** prompt.
 
 ![Review Queue](screenshots/rocky-queue.png)
 

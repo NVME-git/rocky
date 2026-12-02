@@ -84,8 +84,8 @@ Take **Idempotent Ingest by File Hash** — a topic Rocky extracted from a commi
 
 When you'd rather not roam the map, the Queue brings everything to you — every topic that's slipping, across every session and every project you've ever worked in, ranked by what Rocky thinks you've forgotten most.
 
-- One unified queue across **all** your sessions and projects — filterable by domain, project, recall band, or 48h grace period.
-- Ordered by `recall_now` (retrievability × mastery), weakest first.
+- One unified queue across **all** your sessions and projects — filterable by domain, project, recall band, **🧭 Frontier (next to Known)**, or 48h grace period.
+- Sort by lowest recall, recency, or **Most connected to Known** to expand outward from topics you already own (each frontier card shows `↳ next to <Known Topic>`).
 - **Flashcards (5)** launches an instant zero-LLM self-check drill (with 🎤 spoken self-check via local `whisper.cpp`).
 - **Copy Agent Quiz**, **Copy Teacher**, and **Copy Feynman** hand your curated top 5 straight to your coding agent.
 
