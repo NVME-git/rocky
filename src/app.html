@@ -770,6 +770,24 @@ a.nav-btn:hover{color:#e2e8f0}
 
 /* tooltip */
 #tooltip{position:fixed;background:#1a1d27;border:1px solid #2d3148;border-radius:6px;padding:6px 10px;font-size:11px;color:#c4cde0;pointer-events:none;z-index:50;display:none;max-width:200px}
+.user-words-box{background:#121826;border:1px solid #1d9e7555;border-radius:8px;padding:8px 10px;margin:6px 0 8px;font-size:11px;line-height:1.45;color:#dbe4f3}
+.user-words-meta{font-size:10px;color:#1d9e75;margin-bottom:4px;display:flex;justify-content:space-between}
+.ref-details{margin-top:6px;border:1px dashed #2d3148;border-radius:6px;padding:5px 8px;background:#111420}
+.ref-details summary{cursor:pointer;font-size:10px;color:#7a84a1;user-select:none;list-style:none}
+.ref-details summary::-webkit-details-marker{display:none}
+.ref-details[open] summary{color:#9ca6c2;margin-bottom:6px}
+.path-box{background:#121521;border:1px solid #262c44;border-radius:8px;padding:8px 10px;margin:8px 0 10px}
+.path-tabs{display:flex;gap:4px;margin:6px 0}
+.path-tab{font-size:10px;padding:2px 7px;border-radius:10px;border:1px solid #2d3148;background:#181c2c;color:#8892a4;cursor:pointer}
+.path-tab.active{border-color:#1d9e75;color:#1d9e75;background:#142822}
+.path-steps{display:flex;flex-direction:column;gap:4px;margin:6px 0}
+.path-step{display:flex;align-items:center;justify-content:space-between;gap:6px;width:100%;text-align:left;padding:4px 7px;border-radius:6px;border:1px solid #22273c;background:#161a29;color:#c4cde0;font-size:11px;cursor:pointer}
+.path-step:hover{border-color:#7c9ef3}
+.path-step.anchor{border-color:#1d9e7555}
+.path-step.bottleneck{border-color:#e74c3c88}
+.path-actions{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}
+.path-act-btn{font-size:10px;padding:4px 7px;border-radius:5px;border:1px solid #2d3148;background:#1a1e30;color:#c4cde0;cursor:pointer}
+.path-act-btn:hover{border-color:#7c9ef3;color:#fff}
 </style>
 </head>
 <body>
@@ -2872,6 +2890,161 @@ function selectGraphNode(id) {
   openDetailPanel(n);
 }
 
+// ── Goal-Directed Pathfinder (ADR 0012): Known → Target ──────────────────────
+// Finds up to `maxPaths` weighted shortest paths from distinct Known anchors
+// (recall_now >= 0.60) to `targetId` over DATA.edges.
+function findLearningPaths(targetId, maxPaths = 3) {
+  if (!DATA || !DATA.nodes || !DATA.edges) return [];
+  const byId = new Map();
+  for (const n of DATA.nodes) {
+    if (n.kind !== 'domain' && n.kind !== 'user') byId.set(n.id, n);
+  }
+  if (!byId.has(targetId)) return [];
+
+  // Build undirected adjacency weighted by edge kind & stepping-stone recall.
+  const adj = new Map();
+  for (const e of DATA.edges) {
+    const sId = typeof e.source === 'object' ? e.source.id : e.source;
+    const tId = typeof e.target === 'object' ? e.target.id : e.target;
+    if (!byId.has(sId) || !byId.has(tId) || sId === tId) continue;
+    const kindWeight =
+      (e.kind === 'depends_on' || e.kind === 'part_of') ? 0.85 :
+      (e.kind === 'implies') ? 1.1 : 1.3;
+    if (!adj.has(sId)) adj.set(sId, []);
+    if (!adj.has(tId)) adj.set(tId, []);
+    adj.get(sId).push({ to: tId, w: kindWeight, kind: e.kind });
+    adj.get(tId).push({ to: sId, w: kindWeight, kind: e.kind });
+  }
+
+  const usedAnchors = new Set();
+  const paths = [];
+
+  for (let p = 0; p < maxPaths; p++) {
+    // Dijkstra backwards from targetId until we hit an unused Known anchor.
+    const dist = new Map([[targetId, 0]]);
+    const prev = new Map();
+    const visited = new Set();
+    let bestAnchor = null;
+    let bestDist = Infinity;
+
+    while (true) {
+      let u = null, uDist = Infinity;
+      for (const [id, d] of dist.entries()) {
+        if (!visited.has(id) && d < uDist) { u = id; uDist = d; }
+      }
+      if (!u || uDist >= bestDist) break;
+      visited.add(u);
+
+      const node = byId.get(u);
+      if (u !== targetId && (node.recall_now || 0) >= 0.6 && !usedAnchors.has(u)) {
+        bestAnchor = u;
+        bestDist = uDist;
+        break;
+      }
+
+      for (const edge of (adj.get(u) || [])) {
+        if (visited.has(edge.to)) continue;
+        const peer = byId.get(edge.to);
+        // Favor higher-recall stepping stones so the route climbs smoothly.
+        const stepCost = edge.w + (1.2 - Math.min(1, peer.recall_now || 0)) * 0.5;
+        const alt = uDist + stepCost;
+        if (alt < (dist.get(edge.to) ?? Infinity)) {
+          dist.set(edge.to, alt);
+          prev.set(edge.to, u);
+        }
+      }
+    }
+
+    if (!bestAnchor) break;
+    usedAnchors.add(bestAnchor);
+    // Reconstruct Known Anchor -> ... -> targetId
+    const chain = [];
+    let cur = bestAnchor;
+    while (cur) {
+      chain.push(byId.get(cur));
+      if (cur === targetId) break;
+      cur = prev.get(cur);
+    }
+    if (chain.length >= 2 && chain[chain.length - 1].id === targetId) {
+      paths.push(chain);
+    }
+  }
+  return paths;
+}
+
+let activeDetailPaths = [];
+let activeDetailPathIdx = 0;
+
+function renderPathfinderHtml(n) {
+  const r = n.recall_now || 0;
+  if (r >= 0.6) {
+    return `<div class="path-box">
+      <p class="panel-label" style="margin-top:0">🧭 Path from Known</p>
+      <p style="font-size:11px;color:#1d9e75;margin:4px 0 0">You already own this (${Math.round(r * 100)}% recall) — try <b>Feynman</b> below to stress-test it without jargon.</p>
+    </div>`;
+  }
+  activeDetailPaths = findLearningPaths(n.id, 3);
+  activeDetailPathIdx = 0;
+  if (!activeDetailPaths.length) {
+    return `<div class="path-box">
+      <p class="panel-label" style="margin-top:0">🧭 Path from Known</p>
+      <p style="font-size:11px;color:#8892a4;margin:4px 0">No path in your PKG connects what you already know (≥ 60%) to this topic yet.</p>
+      <div class="path-actions">
+        <button class="path-act-btn" data-action="agent-teacher" data-topic="${escapeHtml(n.topic)}">Bridge in Agent (Teach)</button>
+      </div>
+    </div>`;
+  }
+  return `<div class="path-box" id="pathfinder-box">${buildPathfinderInner(0)}</div>`;
+}
+
+function buildPathfinderInner(idx) {
+  const chain = activeDetailPaths[idx] || activeDetailPaths[0];
+  if (!chain) return '';
+  const tabs = activeDetailPaths.length > 1
+    ? `<div class="path-tabs">${activeDetailPaths.map((ch, i) =>
+        `<button class="path-tab ${i === idx ? 'active' : ''}" data-action="path-select" data-path-idx="${i}" title="Start from ${escapeHtml(ch[0].topic)}">${i === 0 ? 'Primary' : `Alt ${i}`} (${ch.length - 1} hop${ch.length - 1 === 1 ? '' : 's'})</button>`
+      ).join('')}</div>`
+    : '';
+  // Identify bottleneck step (lowest recall intermediate or target)
+  const studySteps = chain.slice(1);
+  let bottleneckId = null;
+  let minR = 1;
+  for (const s of studySteps) {
+    if ((s.recall_now || 0) < minR) { minR = s.recall_now || 0; bottleneckId = s.id; }
+  }
+  const stepsHtml = chain.map((s, i) => {
+    const pct = Math.round((s.recall_now || 0) * 100);
+    const isAnchor = i === 0;
+    const isTarget = i === chain.length - 1;
+    const isBottleneck = !isAnchor && studySteps.length > 1 && s.id === bottleneckId && pct < 35;
+    const badge = isAnchor ? '✓ Known' : isTarget ? '🎯 Target' : isBottleneck ? '⚠ Bottleneck' : `Step ${i}`;
+    return `<button class="path-step ${isAnchor ? 'anchor' : ''} ${isBottleneck ? 'bottleneck' : ''}" data-action="warp-node" data-node-id="${escapeHtml(s.id)}" title="Open ${escapeHtml(s.topic)}">
+      <span>${escapeHtml(badge)} · ${escapeHtml(s.topic)}</span>
+      <span style="color:${pct >= 60 ? '#1d9e75' : pct >= 35 ? '#e6a817' : '#e74c3c'}">${pct}%</span>
+    </button>`;
+  }).join('');
+  return `<p class="panel-label" style="margin-top:0">🧭 Path from Known (${chain.length - 1} step${chain.length - 1 === 1 ? '' : 's'})</p>
+    ${tabs}
+    <div class="path-steps">${stepsHtml}</div>
+    <div class="path-actions">
+      <button class="path-act-btn" data-action="path-chart">📍 Chart on Map</button>
+      <button class="path-act-btn" data-action="path-flashcards">Flashcards</button>
+      <button class="path-act-btn" data-action="path-teach">Teach Path</button>
+      <button class="path-act-btn" data-action="path-feynman">Feynman Path</button>
+    </div>`;
+}
+
+function loadActivePathToMapChart() {
+  const chain = activeDetailPaths[activeDetailPathIdx];
+  if (!chain) return;
+  selectedSet.clear();
+  for (const s of chain.slice(1)) selectedSet.add(s.id);
+  const cb = document.getElementById('chart-mode');
+  if (cb && !cb.checked) { cb.checked = true; toggleChartMode(); }
+  else renderChartChips();
+  switchTab('map');
+}
+
 function openDetailPanel(n) {
   const r = n.recall_now||0;
   const rPct = Math.round(r*100);
@@ -2922,17 +3095,40 @@ function openDetailPanel(n) {
            </button>`;
          }).join('')
        }</div>`;
+  // User's Own Words First (ADR 0011): collect real answers the user themselves
+  // spoke or wrote, and show them front-and-center while tucking AI prose away.
+  const userAnswers = (n.reviews || [])
+    .filter(rv => rv.answer && rv.answer.trim() && rv.answer.trim() !== '[explained]');
+  const latestUserAnswer = userAnswers.length ? userAnswers[userAnswers.length - 1] : null;
+  const userWordsHtml = latestUserAnswer
+    ? `<p class="panel-label">Your words</p>
+       <div class="user-words-box">
+         <div class="user-words-meta"><span>${escapeHtml((latestUserAnswer.date || '').slice(0, 10))}</span><span>${escapeHtml(scoreLabel(latestUserAnswer.score))}</span></div>
+         <div>${escapeHtml(latestUserAnswer.answer)}</div>
+       </div>`
+    : `<p class="panel-label">Your words</p>
+       <p style="font-size:11px;color:#555e7a;margin:4px 0 6px">No answer in your own words yet — hold 🎤 on a card or use <b>Feynman</b> below.</p>`;
+  const rockySummaryHtml = n.description
+    ? `<details class="ref-details"><summary>Show Rocky's summary ▸</summary><div style="color:#8892a4;font-size:11px;line-height:1.45">${escapeHtml(n.description)}</div></details>`
+    : '';
+  const pathfinderHtml = renderPathfinderHtml(n);
+
   const bankHeader = `<p class="panel-label" style="display:flex;align-items:center;justify-content:space-between">
       <span>Question Bank ${n.question_bank ? `(${n.question_bank.length})` : ''}</span>
     </p>`;
   const bankHTML = (n.question_bank && n.question_bank.length)
     ? bankHeader +
-      n.question_bank.map((q, idx) => `<div class="bank-flip" onclick="this.classList.toggle('flipped')">
+      n.question_bank.map((q, idx) => {
+        const prevForQ = userAnswers.slice().reverse().find(rv => rv.question === q.question);
+        const prevAnsHtml = prevForQ
+          ? `<div class="user-words-box" style="margin-top:0"><div class="user-words-meta"><span>Your last answer</span><span>${escapeHtml(scoreLabel(prevForQ.score))}</span></div><div>${escapeHtml(prevForQ.answer)}</div></div>`
+          : '';
+        return `<div class="bank-flip" onclick="this.classList.toggle('flipped')">
         <button class="bank-x" title="Remove this question (with optional reason)" onclick="bankDeleteOpen(event, this)" data-node-id="${escapeHtml(n.id)}" data-q-idx="${idx}">×</button>
         <div class="bank-flip-inner">
           <div class="bank-face bank-q">
             ${escapeHtml(q.question)}
-            <span class="bank-hint">tap to reveal · or hold mic for spoken self-check</span>
+            <span class="bank-hint">tap to flip · or hold 🎤 for spoken self-check</span>
             <button class="bank-mic" title="Hold to speak your answer · release to transcribe + flip for self-check"
               data-node-id="${escapeHtml(n.id)}" data-q-idx="${idx}"
               onmousedown="bankMicStart(event, this)" onmouseup="bankMicStop(event, this)"
@@ -2941,10 +3137,13 @@ function openDetailPanel(n) {
               onclick="event.stopPropagation()">🎤</button>
           </div>
           <div class="bank-face bank-back">
-            <div class="bank-a-label">Answer</div>
-            <div class="bank-a">${escapeHtml(q.answer)}</div>
-            ${q.clue ? `<div class="bank-clue">${escapeHtml(q.clue)}</div>` : ''}
             <div class="bank-eval" style="display:none"></div>
+            ${prevAnsHtml}
+            <details class="ref-details" onclick="event.stopPropagation()">
+              <summary>Show reference answer ▸</summary>
+              <div class="bank-a">${escapeHtml(q.answer)}</div>
+              ${q.clue ? `<div class="bank-clue">${escapeHtml(q.clue)}</div>` : ''}
+            </details>
             <div class="bank-score-row">
               <button class="bank-score-btn" data-score="0.15" data-node-id="${escapeHtml(n.id)}" data-q-idx="${idx}" title="Don't know" onclick="bankScore(event, this)">✗</button>
               <button class="bank-score-btn" data-score="0.5" data-node-id="${escapeHtml(n.id)}" data-q-idx="${idx}" title="Partly" onclick="bankScore(event, this)">~</button>
@@ -2955,8 +3154,9 @@ function openDetailPanel(n) {
             ${renderTeachRow(n.id, idx)}
           </div>
         </div>
-      </div>`).join('')
-    : bankHeader + `<p style="font-size:11px;color:#555e7a;margin-top:6px">No questions yet — use <b>Teach me in Agent</b> below to study and add cards.</p>`;
+      </div>`;
+      }).join('')
+    : bankHeader + `<p style="font-size:11px;color:#555e7a;margin-top:6px">No questions yet — use <b>Teach</b> or <b>Feynman</b> below to study and add cards.</p>`;
   // "Last updated" = last_encountered (most recent commit / conversation
   // touch). Falls back to last_reviewed when the topic has only ever been
   // touched via reviews.
@@ -2974,7 +3174,9 @@ function openDetailPanel(n) {
     <p class="panel-h">${escapeHtml(n.topic)}</p>
     <p class="panel-label">Domain</p><p class="panel-value" style="color:${DOMAIN_COLORS[n.domain]||'#8892a4'}">${escapeHtml(n.domain||'—')}</p>
     ${projectsLine}
-    ${n.description?`<p class="panel-label">Description</p><p class="panel-value" style="color:#8892a4;font-size:11px">${escapeHtml(n.description)}</p>`:''}
+    ${userWordsHtml}
+    ${rockySummaryHtml}
+    ${pathfinderHtml}
     <p class="panel-label">Recall (R × M)</p>
     <p class="panel-value" style="color:${rColor}">${rPct}% <span style="font-size:10px;color:#555e7a">· R ${Math.round((n.retrievability||0)*100)}% · M ${Math.round((n.mastery||0)*100)}%</span></p>
     <div class="r-bar"><div class="r-fill" style="width:${rPct}%;background:${rColor}"></div></div>
@@ -3149,6 +3351,28 @@ document.addEventListener('click', (ev) => {
     case 'agent-quiz':     if (t.dataset.topic) copyAgentPrompt('quiz', [t.dataset.topic], t); break;
     case 'agent-teacher':  if (t.dataset.topic) copyAgentPrompt('teacher', [t.dataset.topic], t); break;
     case 'agent-feynman':  if (t.dataset.topic) copyAgentPrompt('feynman', [t.dataset.topic], t); break;
+    case 'path-select': {
+      activeDetailPathIdx = parseInt(t.dataset.pathIdx || '0', 10) || 0;
+      const box = document.getElementById('pathfinder-box');
+      if (box) box.innerHTML = buildPathfinderInner(activeDetailPathIdx);
+      break;
+    }
+    case 'path-chart': loadActivePathToMapChart(); break;
+    case 'path-flashcards': {
+      const ch = activeDetailPaths[activeDetailPathIdx];
+      if (ch && ch.length > 1) startQuizNodes(ch.slice(1).map(s => s.id));
+      break;
+    }
+    case 'path-teach': {
+      const ch = activeDetailPaths[activeDetailPathIdx];
+      if (ch && ch.length > 1) copyAgentPrompt('teacher', ch.slice(1).map(s => s.topic), t);
+      break;
+    }
+    case 'path-feynman': {
+      const ch = activeDetailPaths[activeDetailPathIdx];
+      if (ch && ch.length > 1) copyAgentPrompt('feynman', ch.slice(1).map(s => s.topic), t);
+      break;
+    }
   }
 });
 
@@ -3486,10 +3710,11 @@ async function bankMicStop(ev, btn) {
         if (hint) { hint.classList.add('error'); hint.textContent = 'Nothing heard — hold the button while speaking.'; }
         return;
       }
+      card.dataset.spokenAnswer = t;
       card.classList.add('flipped');
       const evalBox = card.querySelector('.bank-eval');
       evalBox.style.display = 'block';
-      evalBox.innerHTML = `<div class="bank-eval-score" style="color:#1d9e75">Your spoken answer · compare above &amp; self-score below</div>
+      evalBox.innerHTML = `<div class="bank-eval-score" style="color:#1d9e75">Your spoken answer (saved on score)</div>
         <div>${escapeHtml(t)}</div>`;
     };
   }
@@ -3513,7 +3738,12 @@ async function bankScore(ev, btn) {
     const resp = await fetch('/api/quiz/assess', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ node_id: nodeId, score, question: q.question })
+      body: JSON.stringify({
+        node_id: nodeId,
+        score,
+        question: q.question,
+        answer: card.dataset.spokenAnswer || '',
+      })
     });
     if (!resp.ok) throw new Error('assess failed');
     // Rocky-quote sign-off mirrors the end-of-quiz style — a one-liner under

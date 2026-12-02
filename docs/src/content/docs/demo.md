@@ -68,7 +68,7 @@ Take **Idempotent Ingest by File Hash** — a topic Rocky extracted from a commi
 
 ![Answer](screenshots/rocky-answer.png)
 
-**2. Answer.** The canonical explanation: hashing bytes survives renames, copies, and mtime resets that a path-based check would miss. Grade yourself **X / ~ / ✓ / ★** — your score feeds FSRS and updates mastery in real time.
+**2. Answer (User's Own Words First).** Your spoken transcript or last recorded answer appears front-and-center; Rocky's reference answer stays collapsed behind **Show reference answer ▸** so passive reading never replaces recall. Grade yourself **X / ~ / ✓ / ★** — your score (and spoken words) feed FSRS and update mastery in real time.
 
 </div>
 <div>

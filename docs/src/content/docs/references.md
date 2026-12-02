@@ -6,7 +6,7 @@ Rocky's design is informed by research and practitioner perspectives on learning
 
 ## Architecture Decisions & State Machine
 
-- **[Architecture Decision Records (ADR 0001–0010)](https://github.com/NVME-git/rocky/blob/main/docs/decisions.md)** — Nygard-format records explaining *why* Rocky is built the way it is, including [ADR 0010 (Zero-LLM Atlas UI, Spoken Self-Check & Agent Quiz/Teacher/Feynman Handoff)](https://github.com/NVME-git/rocky/blob/main/docs/decisions/0010-zero-llm-atlas-and-agent-quiz-handoff.md).
+- **[Architecture Decision Records (ADR 0001–0012)](https://github.com/NVME-git/rocky/blob/main/docs/decisions.md)** — Nygard-format records explaining *why* Rocky is built the way it is, including [ADR 0010 (Zero-LLM Atlas & Agent Handoff)](https://github.com/NVME-git/rocky/blob/main/docs/decisions/0010-zero-llm-atlas-and-agent-quiz-handoff.md), [ADR 0011 (User's Own Words First)](https://github.com/NVME-git/rocky/blob/main/docs/decisions/0011-users-own-words-first.md), and [ADR 0012 (Goal-Directed Pathfinding)](https://github.com/NVME-git/rocky/blob/main/docs/decisions/0012-goal-directed-pathfinding.md).
 - **[Interactive PKG & PromptIQ State Machine](https://github.com/NVME-git/rocky/blob/main/docs/rocky_state_machine.html)** — draggable state diagram covering commit ingestion, 48h grace period, FSRS decay, self-check & agent handoff, Recycle Bin, backup/sync, and PromptIQ.
 
 ---

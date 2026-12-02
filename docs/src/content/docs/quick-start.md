@@ -62,8 +62,10 @@ rocky view
 A local server starts on `127.0.0.1:<random-port>` with a per-launch session token (`/?token=...`) and opens your **Dashboard** — **zero API key and zero Ollama required**. The first thing you see is your **Rocky IQ** (0–100) alongside **PromptIQ** and your domain health.
 
 `rocky view` is your **visual atlas and topic curator**:
-- **Instant Flashcards & Spoken Self-Check:** Click **Flashcards (5)** in the Review Queue (or tap any Question Bank card in a topic's Detail Panel) to flip and self-score with `✗ / ~ / ✓ / ★`. Hold the **🎤** button to speak your answer aloud — local `whisper.cpp` transcribes it and flips the card so you can compare what you actually said against the ideal answer.
-- **Curate → Agent Handoff:** Filter the Review Queue by domain/project or chart a cluster on the Knowledge Map, then click **Copy Agent Quiz** or **Copy Teacher Prompt** (or **Quiz in Agent** / **Teach in Agent** on any topic card) to copy a tailored `/rocky-quiz` command straight to your clipboard.
+- **User's Own Words First (ADR 0011):** Topic dossiers and flip-card backs put **your own recorded answers and spoken transcripts** front-and-center — Rocky's AI-generated summaries and reference answers stay collapsed behind explicit `Show reference answer ▸` toggles so Rocky never becomes an AI answer graveyard.
+- **Instant Flashcards & Spoken Self-Check:** Click **Flashcards (5)** in the Review Queue (or tap any Question Bank card) to flip and self-score with `✗ / ~ / ✓ / ★`. Hold **🎤** to speak your answer aloud — local `whisper.cpp` transcribes it and saves your spoken words into your review history when you score.
+- **Goal-Directed Pathfinding (ADR 0012):** Open any topic's dossier to see **`🧭 Path from Known`** — the shortest stepping-stone route (plus up to 2 alternative anchors) from topics you already own (`≥ 60%`) to your target, with bottleneck callouts and 1-click **Chart on Map**, **Flashcards**, **Teach Path**, or **Feynman Path**. If no path exists yet, Rocky tells you honestly and offers **Bridge in Agent**.
+- **Curate → Agent Handoff:** Filter the Review Queue by domain/project/Frontier or chart a cluster on the Knowledge Map, then click **Copy Agent Quiz**, **Copy Teacher**, or **Copy Feynman** to hand your exact curated topics to AGY, Claude Code, or OpenCode.
 
 ### Dashboard
 

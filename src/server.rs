@@ -549,6 +549,10 @@ struct QuizAssessReq {
     node_id: String,
     score: f64,
     question: String,
+    /// Optional user-spoken or user-typed answer (e.g. from 🎤 spoken self-check)
+    /// so the user's own words persist in `reviews.answer` (ADR 0011).
+    #[serde(default)]
+    answer: String,
 }
 
 #[derive(Serialize)]
@@ -566,7 +570,17 @@ async fn quiz_assess(
     }
     let db = state.db.clone();
     let new_r = tokio::task::spawn_blocking(move || {
-        db.record_quiz_review(&req.node_id, req.score, &req.question)
+        if req.answer.trim().is_empty() {
+            db.record_quiz_review(&req.node_id, req.score, &req.question)
+        } else {
+            db.record_quiz_review_full(
+                &req.node_id,
+                req.score,
+                &req.question,
+                req.answer.trim(),
+                "",
+            )
+        }
     })
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
@@ -773,6 +787,7 @@ fn build_data_json(db: &Db, cfg: &Config) -> Result<Value> {
                 "canonical_question": n.canonical_question,
                 "canonical_answer": n.canonical_answer,
                 "canonical_clue": n.canonical_clue,
+                "contexts": n.contexts,
                 "question_bank": n.question_bank,
                 "reviews": reviews,
                 "x": p.x, "y": p.y, "bob_phase": p.bob_phase, "bob_speed": p.bob_speed,

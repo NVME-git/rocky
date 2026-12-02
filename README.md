@@ -88,7 +88,7 @@ For **CI / automation**, prefer the underlying skills directly: call `/rocky-che
 | Surface | What it does |
 |---|---|
 | **Agent skills** | The five `/rocky-*` skills (AGY, Claude Code, OpenCode, or `.agents/skills/`) handle extraction, Socratic quizzing (`--mode quiz`, `--mode teacher`, `--mode feynman`), backfill, and PromptIQ rescoring — using your existing agent with zero extra API keys |
-| **`rocky view`** (web UI) | Zero-LLM visual atlas — Dashboard, Knowledge Map, Review Queue (**Frontier** adjacent-to-Known filter + instant Anki flashcards + spoken self-check via local `whisper.cpp`), Saga timelapse, and one-click Agent Handoff |
+| **`rocky view`** (web UI) | Zero-LLM visual atlas — Dashboard, Knowledge Map, **Goal-Directed Pathfinder** (*Known → Target* primary + alt routes), Review Queue (**Frontier** adjacent-to-Known filter), **User's Own Words First** flashcards + spoken self-check (`whisper.cpp`), Saga timelapse, and one-click Agent Handoff |
 | **Obsidian export** | Markdown notes with Dataview dashboards in your vault |
 | **CLI** | All the primitives the skills compose (`due`, `list --domain/--repo`, `review`, `add-question`, `sync`) |
 
