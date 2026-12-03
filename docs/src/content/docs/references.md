@@ -27,7 +27,7 @@ Mahoney's sharpest observation: AI tools give learners *confidence* without nece
 
 This is a new form of tutorial hell. The old version meant watching someone else solve problems without ever solving them yourself. The AI version means having problems solved *for* you, in code that runs, ships, and disappears into your codebase — leaving no trace of the struggle that would have built real understanding.
 
-Rocky's response to this is the core of its design: every topic must pass a Socratic question grounded in consequences, not definitions. But Mahoney's point pushes further — the source of a topic's entry into the PKG matters as much as whether you can answer a question about it. A topic you encountered in your own debugging is different from a topic you saw in AI-generated code. **[AI-source tagging](https://github.com/NVME-git/rocky/blob/main/BACKLOG.md)** is the planned feature that makes this distinction explicit.
+Rocky's response to this is the core of its design: every topic must pass a Socratic question grounded in consequences, not definitions. But Mahoney's point pushes further — the source of a topic's entry into the PKG matters as much as whether you can answer a question about it. A topic you encountered in your own debugging is different from a topic you saw in AI-generated code. **AI-source tagging** is a planned feature that makes this distinction explicit.
 
 ---
 
@@ -35,7 +35,7 @@ Rocky's response to this is the core of its design: every topic must pass a Socr
 
 Mahoney expresses concern that students who rely on AI miss the grind of debugging — the hours spent staring at a problem with no help coming. That struggle isn't just inefficiency; it builds the resilience and pattern recognition that makes a developer effective under pressure.
 
-This maps directly to Rocky's scaffolding options — clues, explanations, simplification. These are useful when genuinely stuck, but used reflexively they become an escape from the productive discomfort that creates competence. **[Hard mode](https://github.com/NVME-git/rocky/blob/main/BACKLOG.md)** is the planned response: a configuration that removes the escape routes, forcing genuine engagement or an honest skip.
+This maps directly to Rocky's scaffolding options — clues, explanations, simplification. These are useful when genuinely stuck, but used reflexively they become an escape from the productive discomfort that creates competence. **Hard mode** is the planned response: a configuration that removes the escape routes, forcing genuine engagement or an honest skip.
 
 ---
 
@@ -43,7 +43,7 @@ This maps directly to Rocky's scaffolding options — clues, explanations, simpl
 
 When asked which skills AI won't replace, Mahoney's answer is immediate: problem-solving and debugging. Not because AI can't debug — it can — but because the *judgment* to know when an AI's debug is wrong requires the same forensic instincts that only come from having debugged things yourself.
 
-Rocky's current question format asks about implications and consequences. **[Debugging-focused questions](https://github.com/NVME-git/rocky/blob/main/BACKLOG.md)** extend this into forensic territory: given this code change, what would a production failure look like? What would the stack trace tell you? These questions can't be answered by pattern-matching on documentation — they require the kind of thinking Mahoney identifies as durable.
+Rocky's current question format asks about implications and consequences. **Debugging-focused questions** extend this into forensic territory: given this code change, what would a production failure look like? What would the stack trace tell you? These questions can't be answered by pattern-matching on documentation — they require the kind of thinking Mahoney identifies as durable.
 
 ---
 
@@ -51,7 +51,7 @@ Rocky's current question format asks about implications and consequences. **[Deb
 
 Mahoney describes his own AI workflow: use the tool to iterate on a *plan* first, refuse to let it generate code until the plan is solid. This disciplines the collaboration — the developer stays in the decision seat, and the AI handles execution within defined constraints.
 
-Rocky's pre-task mode (`rocky "task description"`) already reviews what you know before work begins. **[Pre-task gap framing](https://github.com/NVME-git/rocky/blob/main/BACKLOG.md)** makes the AI-risk dimension explicit: for each gap topic, Rocky tells you *this is something AI will likely write for you — here is the question you should be able to answer before trusting the output*. The pre-task session becomes a readiness check for supervised AI use, not just a general review.
+Rocky's pre-task mode (`rocky "task description"`) already reviews what you know before work begins. **Pre-task gap framing** makes the AI-risk dimension explicit: for each gap topic, Rocky tells you *this is something AI will likely write for you — here is the question you should be able to answer before trusting the output*. The pre-task session becomes a readiness check for supervised AI use, not just a general review.
 
 ---
 
@@ -69,7 +69,7 @@ One idea that emerged from this discussion: if AI is handling more and more of t
 
 The conventional answer is code review. But code review is good at catching logic errors, not at detecting whether the author could reason through the code without the AI that wrote it.
 
-Rocky's PR check (**[planned feature](https://github.com/NVME-git/rocky/blob/main/BACKLOG.md)**) addresses this at the workflow level: before a PR can merge, Rocky verifies the author's PKG shows adequate recall on the topics introduced. Paired with GitHub's stacked PRs feature — where PRs build on each other in a reviewable stack — this creates a layer-by-layer knowledge check: each PR in the stack must demonstrate understanding of only what it introduces.
+Rocky's PR check (**planned feature**) addresses this at the workflow level: before a PR can merge, Rocky verifies the author's PKG shows adequate recall on the topics introduced. Paired with GitHub's stacked PRs feature — where PRs build on each other in a reviewable stack — this creates a layer-by-layer knowledge check: each PR in the stack must demonstrate understanding of only what it introduces.
 
 This doesn't slow down shipping. It makes the assumption behind shipping — *"the author knows what this does"* — verifiable.
 

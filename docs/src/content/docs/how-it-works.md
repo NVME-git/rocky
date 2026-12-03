@@ -33,7 +33,7 @@ When the checkpoint skill extracts topics, it's fed the **global** topic list (a
 Done. 0 new topic(s), 1 encounter update(s).
 ```
 
-The web UI's **Project** field on a topic shows everywhere it's appeared. Layer-2 (semantic dedup via embeddings + cosine, beyond today's lexical Jaccard) is on the [backlog](https://github.com/NVME-git/rocky/blob/main/BACKLOG.md).
+The web UI's **Project** field on a topic shows everywhere it's appeared. Layer-2 (semantic dedup via embeddings + cosine, beyond today's lexical Jaccard) is a planned enhancement.
 
 ---
 

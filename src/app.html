@@ -1094,27 +1094,21 @@ a.nav-btn:hover{color:#e2e8f0}
       <div class="qm-meta" id="qm-meta"></div>
       <div class="qm-flip" id="qm-flip">
         <div class="qm-flip-inner">
-          <!-- FRONT: question + answer UI -->
+          <!-- FRONT: question + spoken self-check + self-assessment -->
           <div class="qm-face qm-face-front">
             <p class="qm-question" id="qm-question"></p>
-            <button class="qm-clue-toggle" id="clue-toggle" onclick="toggleClue()">Show clue</button>
-            <div class="qm-clue" id="qm-clue"></div>
-            <div id="llm-section">
-              <div class="qm-answer-row">
-                <textarea class="qm-textarea" id="llm-answer" placeholder="Write your answer… or hold the mic to speak" oninput="clearAnswerError()"></textarea>
-                <button type="button" class="qm-mic-btn" id="mic-btn"
-                        title="Hold to record · release to transcribe"
-                        onmousedown="startMic(event)" onmouseup="stopMic(event)"
-                        onmouseleave="stopMic(event)"
-                        ontouchstart="startMic(event)" ontouchend="stopMic(event)">
-                  <span class="mic-icon">🎤</span>
-                </button>
-              </div>
-              <div class="qm-mic-hint" id="mic-hint"></div>
-              <div class="qm-empty-hint" id="answer-empty-hint">Type or speak an answer first — or pick a self-assessment below.</div>
-              <button class="qm-submit-btn" id="llm-submit" onclick="submitLLM()">Submit answer</button>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <button class="qm-clue-toggle" id="clue-toggle" onclick="toggleClue()">Show clue</button>
+              <button type="button" class="qm-mic-btn" id="mic-btn"
+                      title="Hold to speak your answer · release to transcribe for spoken self-check"
+                      onmousedown="startMic(event)" onmouseup="stopMic(event)"
+                      onmouseleave="stopMic(event)"
+                      ontouchstart="startMic(event)" ontouchend="stopMic(event)">
+                <span class="mic-icon">🎤</span>
+              </button>
             </div>
-            <div class="qm-or-divider" id="assess-divider">or grade yourself</div>
+            <div class="qm-clue" id="qm-clue"></div>
+            <div class="qm-mic-hint" id="mic-hint"></div>
             <div class="qm-assess-row" id="assess-row">
               <button class="qm-assess-btn" data-score="0.15" onclick="selfAssess(0.15)"><span class="score-label">✗</span>Don't know</button>
               <button class="qm-assess-btn" data-score="0.5" onclick="selfAssess(0.5)"><span class="score-label">~</span>Partly</button>
@@ -1122,13 +1116,15 @@ a.nav-btn:hover{color:#e2e8f0}
               <button class="qm-assess-btn" data-score="1.0" onclick="selfAssess(1.0)"><span class="score-label">★</span>Mastered</button>
             </div>
           </div>
-          <!-- BACK: revealed answer + LLM evaluation -->
+          <!-- BACK: user words + revealed reference answer -->
           <div class="qm-face qm-face-back">
-            <div class="qm-eval-status" id="qm-eval-status">Evaluating your answer…</div>
-            <div class="qm-answer-label">Reference answer</div>
-            <div class="qm-canonical" id="qm-canonical">—</div>
+            <div class="qm-eval-status" id="qm-eval-status">Recorded</div>
+            <div class="user-words-box" id="qm-user-words" style="display:none"></div>
+            <details class="ref-details" id="qm-ref-details" open>
+              <summary>Show reference answer ▸</summary>
+              <div class="qm-canonical" id="qm-canonical">—</div>
+            </details>
             <div class="qm-feedback" id="llm-feedback" style="display:none"></div>
-            <div class="qm-followup" id="llm-followup" style="display:none"></div>
             <div class="rocky-quote" id="rocky-quote" style="display:none"></div>
             <button class="qm-next-btn" id="llm-next" onclick="nextQuestion()">Next →</button>
           </div>
@@ -3120,8 +3116,12 @@ function openDetailPanel(n) {
     ? bankHeader +
       n.question_bank.map((q, idx) => {
         const prevForQ = userAnswers.slice().reverse().find(rv => rv.question === q.question);
+        const hasStrongOwnAnswer = !!(prevForQ && (prevForQ.score || 0) >= 0.65);
+        const prevFbHtml = (prevForQ && prevForQ.feedback && prevForQ.feedback.trim())
+          ? `<div style="margin-top:4px;color:#8892a4;font-size:10px"><b>Rocky:</b> ${escapeHtml(prevForQ.feedback)}</div>`
+          : '';
         const prevAnsHtml = prevForQ
-          ? `<div class="user-words-box" style="margin-top:0"><div class="user-words-meta"><span>Your last answer</span><span>${escapeHtml(scoreLabel(prevForQ.score))}</span></div><div>${escapeHtml(prevForQ.answer)}</div></div>`
+          ? `<div class="user-words-box" style="margin-top:0"><div class="user-words-meta"><span>Your last answer</span><span>${escapeHtml(scoreLabel(prevForQ.score))}</span></div><div>${escapeHtml(prevForQ.answer)}</div>${prevFbHtml}</div>`
           : '';
         return `<div class="bank-flip" onclick="this.classList.toggle('flipped')">
         <button class="bank-x" title="Remove this question (with optional reason)" onclick="bankDeleteOpen(event, this)" data-node-id="${escapeHtml(n.id)}" data-q-idx="${idx}">×</button>
@@ -3139,7 +3139,7 @@ function openDetailPanel(n) {
           <div class="bank-face bank-back">
             <div class="bank-eval" style="display:none"></div>
             ${prevAnsHtml}
-            <details class="ref-details" onclick="event.stopPropagation()">
+            <details class="ref-details" ${hasStrongOwnAnswer ? '' : 'open'} onclick="event.stopPropagation()">
               <summary>Show reference answer ▸</summary>
               <div class="bank-a">${escapeHtml(q.answer)}</div>
               ${q.clue ? `<div class="bank-clue">${escapeHtml(q.clue)}</div>` : ''}
@@ -3224,80 +3224,6 @@ async function loadLessonsForTopic(nodeId) {
   } catch (_) {}
 }
 
-// ── paste-back capture handlers ────────────────────────────────────────────
-
-function captureOpen(btn) {
-  const wrap = btn.closest('.lesson-capture');
-  if (!wrap) return;
-  wrap.classList.add('open');
-  const ta = wrap.querySelector('textarea');
-  if (ta) setTimeout(() => ta.focus(), 0);
-}
-
-function captureCancel(btn) {
-  const wrap = btn.closest('.lesson-capture');
-  if (!wrap) return;
-  wrap.classList.remove('open');
-  const ta = wrap.querySelector('textarea');
-  if (ta) ta.value = '';
-  const status = wrap.querySelector('.lesson-capture-status');
-  if (status) { status.textContent = ''; status.className = 'lesson-capture-status'; }
-}
-
-async function captureSave(btn) {
-  const wrap = btn.closest('.lesson-capture');
-  if (!wrap) return;
-  const nodeId = wrap.dataset.nodeId;
-  if (!nodeId) return;
-  const ta = wrap.querySelector('textarea');
-  const status = wrap.querySelector('.lesson-capture-status');
-  const cancelBtn = wrap.querySelector('.lesson-capture-cancel');
-  const text = (ta?.value || '').trim();
-
-  if (!text) {
-    status.textContent = 'Paste a conversation first.';
-    status.className = 'lesson-capture-status err';
-    return;
-  }
-
-  // Lock the form while the server enriches — Ollama can take 30-90 s on
-  // base.en, and a second click would create a duplicate lesson row.
-  btn.disabled = true;
-  if (cancelBtn) cancelBtn.disabled = true;
-  if (ta) ta.disabled = true;
-  status.className = 'lesson-capture-status';
-  status.textContent = 'Enriching… can take a minute on local Ollama.';
-
-  try {
-    const resp = await fetch('/api/lessons', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({ node_id: nodeId, text, source_agent: 'paste' }),
-    });
-    if (!resp.ok) {
-      const errText = await resp.text().catch(() => '');
-      throw new Error('HTTP ' + resp.status + (errText ? ' — ' + errText.slice(0, 200) : ''));
-    }
-    const data = await resp.json();
-    const detail = data.summary
-      ? data.summary
-      : (data.added_questions > 0
-          ? `Added ${data.added_questions} new question${data.added_questions === 1 ? '' : 's'}.`
-          : 'Captured.');
-    status.textContent = '✓ ' + detail;
-    status.className = 'lesson-capture-status ok';
-    // Refresh the list so the new entry appears. Small delay so the user
-    // can read the success line before the surface re-renders.
-    setTimeout(() => loadLessonsForTopic(nodeId), 1400);
-  } catch (e) {
-    status.textContent = 'Failed: ' + e;
-    status.className = 'lesson-capture-status err';
-    btn.disabled = false;
-    if (cancelBtn) cancelBtn.disabled = false;
-    if (ta) ta.disabled = false;
-  }
-}
-
 function renderLessonRow(l) {
   const state = l.enrichment_error ? 'err' : (l.enriched_at ? 'ok' : 'pending');
   const agent = l.source_agent || 'unknown';
@@ -3343,9 +3269,6 @@ document.addEventListener('click', (ev) => {
   if (!(t instanceof HTMLElement)) return;
   switch (t.dataset.action) {
     case 'lesson-toggle':  lessonToggle(t); break;
-    case 'capture-open':   captureOpen(t); break;
-    case 'capture-cancel': captureCancel(t); break;
-    case 'capture-save':   captureSave(t); break;
     case 'warp-node':      if (t.dataset.nodeId) warpFromPanel(t.dataset.nodeId); break;
     case 'quiz-node':      if (t.dataset.nodeId) startQuizNodes([t.dataset.nodeId]); break;
     case 'agent-quiz':     if (t.dataset.topic) copyAgentPrompt('quiz', [t.dataset.topic], t); break;
@@ -3583,36 +3506,6 @@ async function feedbackMicStart(ev) {
 
 async function feedbackMicStop(ev) {
   await stopMic(ev);
-}
-
-async function bankGenerate(ev, btn) {
-  ev.stopPropagation();
-  const nodeId = btn.dataset.nodeId;
-  const original = btn.textContent;
-  btn.disabled = true;
-  btn.textContent = 'Generating…';
-  try {
-    const r = await fetch('/api/topic/generate-questions', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ node_id: nodeId })
-    });
-    if (!r.ok) {
-      if (r.status === 503) throw new Error('LLM not available — check your config');
-      throw new Error('generate failed: ' + r.status);
-    }
-    const data = await r.json();
-    btn.textContent = `+ ${data.added || 0} added`;
-    await refreshData();
-    const updated = (DATA?.nodes || []).find(x => x.id === nodeId);
-    if (updated && document.getElementById('detail-panel').classList.contains('open')) {
-      openDetailPanel(updated);
-    }
-  } catch (e) {
-    btn.textContent = 'Failed';
-    btn.disabled = false;
-    setTimeout(() => { btn.textContent = original; }, 1800);
-  }
 }
 
 let bankDeleteCtx = null;
@@ -4030,32 +3923,43 @@ function showQuizQuestion() {
   document.getElementById('qm-clue').classList.remove('visible');
   document.getElementById('clue-toggle').textContent = 'Show clue';
   document.getElementById('clue-toggle').style.display = q.clue ? 'inline' : 'none';
+  document.getElementById('mic-hint').textContent = '';
+  document.getElementById('mic-hint').classList.remove('error');
+  quizState.spokenAnswer = '';
 
-  // Answer input is always visible when LLM is available; hidden otherwise
-  // (no LLM means there's nothing to evaluate against, so only self-assessment makes sense).
-  const llmSection = document.getElementById('llm-section');
-  const divider = document.getElementById('assess-divider');
-  if (llmAvailable) {
-    llmSection.classList.remove('hidden');
-    divider.style.display = 'flex';
+  // Check if the user already has a sufficiently correct answer (score >= 0.65)
+  const node = (DATA?.nodes || []).find(n => n.id === q.node_id);
+  const prevStrong = (node?.reviews || [])
+    .slice()
+    .reverse()
+    .find(rv => rv.question === q.question && rv.answer && rv.answer.trim() && rv.answer.trim() !== '[explained]' && (rv.score || 0) >= 0.65);
+
+  const userWordsEl = document.getElementById('qm-user-words');
+  const refDetailsEl = document.getElementById('qm-ref-details');
+  const fbEl = document.getElementById('llm-feedback');
+
+  if (prevStrong) {
+    userWordsEl.style.display = 'block';
+    userWordsEl.innerHTML = `<div class="user-words-meta"><span>Your last answer</span><span>${escapeHtml(scoreLabel(prevStrong.score))}</span></div><div>${escapeHtml(prevStrong.answer)}</div>`;
+    if (refDetailsEl) refDetailsEl.open = false;
+    if (prevStrong.feedback && prevStrong.feedback.trim()) {
+      fbEl.textContent = prevStrong.feedback;
+      fbEl.style.display = 'block';
+    } else {
+      fbEl.style.display = 'none';
+    }
   } else {
-    llmSection.classList.add('hidden');
-    divider.style.display = 'none';
+    userWordsEl.style.display = 'none';
+    userWordsEl.innerHTML = '';
+    if (refDetailsEl) refDetailsEl.open = true;
+    fbEl.style.display = 'none';
   }
-
-  // Reset front face
-  document.getElementById('llm-answer').value='';
-  document.getElementById('llm-submit').textContent='Submit answer';
-  document.getElementById('llm-submit').disabled=false;
-  clearAnswerError();
 
   // Reset back face
   document.getElementById('qm-flip').classList.remove('flipped');
-  document.getElementById('qm-canonical').textContent = q.answer || '(no canonical answer recorded — Rocky\'s feedback below is the reference)';
-  document.getElementById('qm-eval-status').textContent = 'Evaluating your answer…';
+  document.getElementById('qm-canonical').textContent = q.answer || '(no reference answer recorded)';
+  document.getElementById('qm-eval-status').textContent = 'Recorded';
   document.getElementById('qm-eval-status').className = 'qm-eval-status';
-  document.getElementById('llm-feedback').style.display='none';
-  document.getElementById('llm-followup').style.display='none';
   document.getElementById('llm-next').classList.remove('visible');
   const rq = document.getElementById('rocky-quote');
   if (rq) { rq.style.display = 'none'; rq.textContent = ''; }
@@ -4072,15 +3976,16 @@ function toggleClue() {
   document.getElementById('clue-toggle').textContent = showing ? 'Hide clue' : 'Show clue';
 }
 
-function clearAnswerError() {
-  document.getElementById('llm-answer').classList.remove('error');
-  document.getElementById('answer-empty-hint').classList.remove('visible');
-}
-
 async function selfAssess(score) {
   const q = quizState.questions[quizState.current];
   quizState.scores.push(score);
   quizState.totalScore += score;
+
+  if (quizState.spokenAnswer) {
+    const userWordsEl = document.getElementById('qm-user-words');
+    userWordsEl.style.display = 'block';
+    userWordsEl.innerHTML = `<div class="user-words-meta"><span>Your spoken answer</span><span>${escapeHtml(scoreLabel(score))}</span></div><div>${escapeHtml(quizState.spokenAnswer)}</div>`;
+  }
 
   // Flip card and show recorded score on the back face. POST in the background.
   document.getElementById('qm-flip').classList.add('flipped');
@@ -4093,7 +3998,12 @@ async function selfAssess(score) {
   try {
     const resp = await fetch('/api/quiz/assess', {
       method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({node_id:q.node_id, score, question:q.question})
+      body: JSON.stringify({
+        node_id: q.node_id,
+        score,
+        question: q.question,
+        answer: quizState.spokenAnswer || '',
+      })
     });
     if (!resp.ok) {
       status.textContent = `Save failed (HTTP ${resp.status}) — please retry`;
@@ -4102,60 +4012,6 @@ async function selfAssess(score) {
   } catch (_) {
     status.textContent = 'Save failed (offline) — please retry';
     status.className = 'qm-eval-status';
-  }
-}
-
-async function submitLLM() {
-  const ta = document.getElementById('llm-answer');
-  const answer = ta.value.trim();
-  if (!answer) {
-    // No answer = no attempt. Shake and prompt; don't record.
-    ta.classList.remove('error');
-    void ta.offsetWidth;
-    ta.classList.add('error');
-    document.getElementById('answer-empty-hint').classList.add('visible');
-    ta.focus();
-    return;
-  }
-  clearAnswerError();
-  document.getElementById('llm-submit').disabled=true;
-  document.getElementById('llm-submit').textContent='Evaluating…';
-
-  // Flip to back so user can read the canonical answer while LLM grades them.
-  document.getElementById('qm-flip').classList.add('flipped');
-  const status = document.getElementById('qm-eval-status');
-  status.textContent = 'Evaluating your answer…';
-  status.className = 'qm-eval-status';
-
-  const q = quizState.questions[quizState.current];
-  try {
-    const resp = await fetch('/api/quiz/evaluate', {
-      method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({node_id:q.node_id, question:q.question, answer})
-    });
-    if (!resp.ok) throw new Error('eval ' + resp.status);
-    const data = await resp.json();
-    quizState.scores.push(data.score);
-    quizState.totalScore += data.score;
-
-    status.textContent = `${scoreLabel(data.score)} · auto-recorded`;
-    status.className = 'qm-eval-status done';
-    const fb = document.getElementById('llm-feedback');
-    fb.textContent = data.feedback;
-    fb.style.display='block';
-    if (data.followup) {
-      const fq = document.getElementById('llm-followup');
-      fq.textContent = data.followup;
-      fq.style.display='block';
-    }
-    showRockyQuoteForScore(data.score);
-    document.getElementById('llm-next').classList.add('visible');
-  } catch(e) {
-    status.textContent = 'Evaluation failed — try again or grade yourself.';
-    status.className = 'qm-eval-status error';
-    document.getElementById('llm-submit').disabled=false;
-    document.getElementById('llm-submit').textContent='Submit answer';
-    document.getElementById('qm-flip').classList.remove('flipped');
   }
 }
 
@@ -5285,28 +5141,23 @@ async function stopMic(ev) {
     const transcript = data.transcript || '';
     if (opts.onTranscript) {
       opts.onTranscript(transcript);
-    } else {
-      insertAtCursor(document.getElementById('llm-answer'), transcript);
+    } else if (quizState) {
+      quizState.spokenAnswer = transcript.trim();
+      const uw = document.getElementById('qm-user-words');
+      if (uw && quizState.spokenAnswer) {
+        uw.style.display = 'block';
+        uw.innerHTML = `<div class="user-words-meta"><span>Your spoken answer (saved on score)</span></div><div>${escapeHtml(quizState.spokenAnswer)}</div>`;
+      }
+      if (hint && quizState.spokenAnswer) {
+        hint.textContent = 'Heard — now grade yourself below to flip & compare.';
+      }
     }
-    if (hint) hint.textContent = '';
+    if (hint && opts.onTranscript) hint.textContent = '';
   } catch (e) {
     if (hint) { hint.classList.add('error'); hint.textContent = 'Network error — is `rocky view` still running?'; }
   } finally {
     btn.classList.remove('transcribing');
   }
-}
-
-function insertAtCursor(textarea, text) {
-  if (!text) return;
-  const start = textarea.selectionStart || textarea.value.length;
-  const end = textarea.selectionEnd || textarea.value.length;
-  const before = textarea.value.slice(0, start);
-  const after = textarea.value.slice(end);
-  const sep = before && !before.endsWith(' ') && !before.endsWith('\n') ? ' ' : '';
-  textarea.value = before + sep + text + after;
-  const caret = (before + sep + text).length;
-  textarea.setSelectionRange(caret, caret);
-  textarea.focus();
 }
 
 /// Encode an array of Float32 chunks as a single mono 16-bit PCM WAV.
