@@ -290,11 +290,10 @@ impl Default for Config {
 /// Data directory: $ROCKY_HOME, falling back to ~/.rocky/ (graph.db, pkg/, summaries/).
 /// Honouring ROCKY_HOME makes the tutorial / smoke-test script trivially isolatable.
 fn dirs() -> PathBuf {
-    if let Ok(custom) = std::env::var("ROCKY_HOME") {
-        if !custom.is_empty() {
+    if let Ok(custom) = std::env::var("ROCKY_HOME")
+        && !custom.is_empty() {
             return PathBuf::from(custom);
         }
-    }
     dirs::home_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join(".rocky")
@@ -323,11 +322,10 @@ fn migrate_legacy_config_path() {
     if !legacy.exists() {
         return;
     }
-    if let Some(parent) = new_path.parent() {
-        if std::fs::create_dir_all(parent).is_err() {
+    if let Some(parent) = new_path.parent()
+        && std::fs::create_dir_all(parent).is_err() {
             return;
         }
-    }
     if std::fs::rename(&legacy, &new_path).is_ok() {
         eprintln!(
             "rocky: migrated config {} → {}",
@@ -339,11 +337,10 @@ fn migrate_legacy_config_path() {
 
 /// Expand a leading `~/` to the user's home directory. Leaves other paths untouched.
 fn expand_tilde(path: &str) -> String {
-    if let Some(rest) = path.strip_prefix("~/") {
-        if let Some(home) = dirs::home_dir() {
+    if let Some(rest) = path.strip_prefix("~/")
+        && let Some(home) = dirs::home_dir() {
             return home.join(rest).to_string_lossy().into_owned();
         }
-    }
     path.to_string()
 }
 
@@ -404,22 +401,19 @@ impl Config {
             if let Some(v) = s.daily_budget { self.daily_budget = v; }
             if let Some(v) = s.min_gap_minutes { self.min_gap_minutes = v; }
         }
-        if let Some(e) = file.export {
-            if let Some(v) = e.pkg_dir {
+        if let Some(e) = file.export
+            && let Some(v) = e.pkg_dir {
                 self.pkg_dir = PathBuf::from(expand_tilde(&v));
             }
-        }
         if let Some(ui) = file.ui {
             if let Some(v) = ui.personality { self.personality = v; }
             if let Some(v) = ui.name { self.user_name = v; }
         }
-        if let Some(e) = file.edges {
-            if let Some(v) = e.reuse {
-                if let Some(r) = EdgeReuse::parse(&v) {
+        if let Some(e) = file.edges
+            && let Some(v) = e.reuse
+                && let Some(r) = EdgeReuse::parse(&v) {
                     self.edge_reuse = r;
                 }
-            }
-        }
         if let Some(s) = file.sync {
             if let Some(v) = s.enabled { self.sync.enabled = v; }
             if let Some(v) = s.auto_commit { self.sync.auto_commit = v; }
@@ -429,9 +423,8 @@ impl Config {
             if let Some(v) = s.remote { self.sync.remote = v; }
             if let Some(v) = s.branch { self.sync.branch = v; }
         }
-        if let Some(p) = file.privacy {
-            if let Some(v) = p.strict { self.privacy_strict = v; }
-        }
+        if let Some(p) = file.privacy
+            && let Some(v) = p.strict { self.privacy_strict = v; }
         if let Some(v) = file.voice {
             if let Some(x) = v.provider { self.voice.provider = x; }
             if let Some(x) = v.model {

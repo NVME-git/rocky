@@ -198,8 +198,8 @@ pub fn push_reminder(db: &Db, cfg: &SyncConfig) -> Option<String> {
             }
         } else {
             // Never pushed — use first_commit_date as reference
-            if let Ok(Some(first)) = db.session_get("first_commit_date") {
-                if let Ok(first_date) = chrono::NaiveDate::parse_from_str(&first, "%Y-%m-%d") {
+            if let Ok(Some(first)) = db.session_get("first_commit_date")
+                && let Ok(first_date) = chrono::NaiveDate::parse_from_str(&first, "%Y-%m-%d") {
                     let today = chrono::Local::now().date_naive();
                     let days = (today - first_date).num_days().max(0) as u32;
                     if days >= cfg.remind_push_days {
@@ -208,7 +208,6 @@ pub fn push_reminder(db: &Db, cfg: &SyncConfig) -> Option<String> {
                         ));
                     }
                 }
-            }
         }
     }
 

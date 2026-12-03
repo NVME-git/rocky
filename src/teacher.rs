@@ -80,42 +80,199 @@ pub struct EnrichmentResult {
     pub new_questions: Vec<crate::node::QuestionBankItem>,
 }
 
-pub struct Teacher {
-    provider: Provider,
+/// Transport abstraction for LLM completion backends, enabling unit testing
+/// with mock responses and clean extension to new providers.
+pub trait LlmTransport: Send + Sync {
+    fn complete(
+        &self,
+        system: &str,
+        user: &str,
+        model_override: Option<&str>,
+        max_tokens: u32,
+    ) -> Result<String>;
 }
 
-enum Provider {
-    Claude { api_key: String, model: String, client: reqwest::blocking::Client },
-    Ollama { base_url: String, model: String, client: reqwest::blocking::Client },
+pub struct Teacher {
+    transport: Box<dyn LlmTransport>,
+}
+
+struct ClaudeTransport {
+    api_key: String,
+    model: String,
+    client: reqwest::blocking::Client,
+}
+
+struct OllamaTransport {
+    base_url: String,
+    model: String,
+    client: reqwest::blocking::Client,
+}
+
+impl LlmTransport for ClaudeTransport {
+    fn complete(
+        &self,
+        system: &str,
+        user: &str,
+        model_override: Option<&str>,
+        max_tokens: u32,
+    ) -> Result<String> {
+        let effective_model = model_override.unwrap_or(&self.model);
+        let payload = json!({
+            "model": effective_model,
+            "max_tokens": max_tokens,
+            "system": system,
+            "messages": [{"role": "user", "content": user}]
+        });
+
+        let mut last_err: Option<anyhow::Error> = None;
+        for attempt in 0..3 {
+            if attempt > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(500 * (1 << attempt)));
+            }
+            let resp = match self.client
+                .post("https://api.anthropic.com/v1/messages")
+                .header("x-api-key", &self.api_key)
+                .header("anthropic-version", "2023-06-01")
+                .header("content-type", "application/json")
+                .json(&payload)
+                .send()
+            {
+                Ok(r) => r,
+                Err(e) => {
+                    last_err = Some(anyhow!("Anthropic request failed: {e}"));
+                    continue;
+                }
+            };
+
+            let status = resp.status();
+            if !status.is_success() {
+                let retry_after_secs = resp
+                    .headers()
+                    .get("retry-after")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| s.trim().parse::<u64>().ok())
+                    .map(|s| s.min(30));
+                let body = resp.text().unwrap_or_default();
+                let transient = matches!(status.as_u16(), 429 | 500 | 502 | 503 | 529);
+                if transient && attempt < 2 {
+                    if let Some(secs) = retry_after_secs {
+                        std::thread::sleep(std::time::Duration::from_secs(secs));
+                    }
+                    last_err = Some(anyhow!("Anthropic API error {status}: {body}"));
+                    continue;
+                }
+                return Err(anyhow!("Anthropic API error {status}: {body}"));
+            }
+
+            let data: Value = resp.json()?;
+            return Ok(data["content"][0]["text"]
+                .as_str()
+                .ok_or_else(|| anyhow!("no text in Anthropic response"))?
+                .to_string());
+        }
+        Err(last_err.unwrap_or_else(|| anyhow!("Anthropic request failed")))
+    }
+}
+
+impl LlmTransport for OllamaTransport {
+    fn complete(
+        &self,
+        system: &str,
+        user: &str,
+        model_override: Option<&str>,
+        max_tokens: u32,
+    ) -> Result<String> {
+        let _ = model_override;
+        let num_ctx: u32 = std::env::var("ROCKY_OLLAMA_NUM_CTX")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(16384);
+        let payload = json!({
+            "model": self.model,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user}
+            ],
+            "stream": false,
+            "options": {
+                "num_ctx": num_ctx,
+                "num_predict": max_tokens
+            }
+        });
+
+        // Local Ollama can drop connections under sustained load (e.g. while
+        // generating several question banks back-to-back). Retry transport
+        // and 5xx errors with backoff before bailing, but fail fast on 4xx.
+        let mut last_err: Option<anyhow::Error> = None;
+        for attempt in 0..3 {
+            if attempt > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(500 * (1 << attempt)));
+            }
+            match self.client
+                .post(format!("{}/api/chat", self.base_url))
+                .json(&payload)
+                .send()
+            {
+                Ok(resp) => {
+                    let status = resp.status();
+                    if !status.is_success() {
+                        let body = resp.text().unwrap_or_default();
+                        let detail = serde_json::from_str::<Value>(&body)
+                            .ok()
+                            .and_then(|v| v["error"].as_str().map(|s| s.to_string()))
+                            .unwrap_or(body);
+                        if status.is_client_error() {
+                            return Err(anyhow!("Ollama API error {status}: {detail}"));
+                        }
+                        last_err = Some(anyhow!("Ollama API error {status}: {detail}"));
+                        continue;
+                    }
+                    let data: Value = match resp.json() {
+                        Ok(v) => v,
+                        Err(e) => { last_err = Some(anyhow!(e)); continue; }
+                    };
+                    if let Some(s) = data["message"]["content"]
+                        .as_str()
+                        .or_else(|| data["response"].as_str())
+                    {
+                        return Ok(s.to_string());
+                    }
+                    last_err = Some(anyhow!("no message content from Ollama"));
+                }
+                Err(e) => { last_err = Some(anyhow!(e)); }
+            }
+        }
+        Err(last_err.unwrap_or_else(|| anyhow!("ollama request failed")))
+    }
 }
 
 impl Teacher {
+    pub fn with_transport(transport: Box<dyn LlmTransport>) -> Self {
+        Self { transport }
+    }
+
     pub fn claude(api_key: String, model: String) -> Self {
-        Self {
-            provider: Provider::Claude {
-                api_key,
-                model,
-                client: reqwest::blocking::Client::builder()
-                    .timeout(std::time::Duration::from_secs(120))
-                    .build()
-                    .unwrap_or_default(),
-            },
-        }
+        Self::with_transport(Box::new(ClaudeTransport {
+            api_key,
+            model,
+            client: reqwest::blocking::Client::builder()
+                .timeout(std::time::Duration::from_secs(120))
+                .build()
+                .unwrap_or_default(),
+        }))
     }
 
     pub fn ollama(base_url: String, model: String) -> Self {
         // Local CPU inference of large generations (e.g. multi-paragraph summaries
         // or JSON question banks) can take minutes. Be generous.
-        Self {
-            provider: Provider::Ollama {
-                base_url,
-                model,
-                client: reqwest::blocking::Client::builder()
-                    .timeout(std::time::Duration::from_secs(600))
-                    .build()
-                    .unwrap_or_default(),
-            },
-        }
+        Self::with_transport(Box::new(OllamaTransport {
+            base_url,
+            model,
+            client: reqwest::blocking::Client::builder()
+                .timeout(std::time::Duration::from_secs(600))
+                .build()
+                .unwrap_or_default(),
+        }))
     }
 
     fn ask(&self, system: &str, user: &str) -> Result<String> {
@@ -131,129 +288,7 @@ impl Teacher {
         model_override: Option<&str>,
         max_tokens: u32,
     ) -> Result<String> {
-        match &self.provider {
-            Provider::Claude { api_key, model, client } => {
-                let effective_model = model_override.unwrap_or(model);
-                let payload = json!({
-                    "model": effective_model,
-                    "max_tokens": max_tokens,
-                    "system": system,
-                    "messages": [{"role": "user", "content": user}]
-                });
-
-                let mut last_err: Option<anyhow::Error> = None;
-                for attempt in 0..3 {
-                    if attempt > 0 {
-                        std::thread::sleep(std::time::Duration::from_millis(500 * (1 << attempt)));
-                    }
-                    let resp = match client
-                        .post("https://api.anthropic.com/v1/messages")
-                        .header("x-api-key", api_key)
-                        .header("anthropic-version", "2023-06-01")
-                        .header("content-type", "application/json")
-                        .json(&payload)
-                        .send()
-                    {
-                        Ok(r) => r,
-                        Err(e) => {
-                            last_err = Some(anyhow!("Anthropic request failed: {e}"));
-                            continue;
-                        }
-                    };
-
-                    let status = resp.status();
-                    if !status.is_success() {
-                        let retry_after_secs = resp
-                            .headers()
-                            .get("retry-after")
-                            .and_then(|v| v.to_str().ok())
-                            .and_then(|s| s.trim().parse::<u64>().ok())
-                            .map(|s| s.min(30));
-                        let body = resp.text().unwrap_or_default();
-                        let transient = matches!(status.as_u16(), 429 | 500 | 502 | 503 | 529);
-                        if transient && attempt < 2 {
-                            if let Some(secs) = retry_after_secs {
-                                std::thread::sleep(std::time::Duration::from_secs(secs));
-                            }
-                            last_err = Some(anyhow!("Anthropic API error {status}: {body}"));
-                            continue;
-                        }
-                        return Err(anyhow!("Anthropic API error {status}: {body}"));
-                    }
-
-                    let data: Value = resp.json()?;
-                    return Ok(data["content"][0]["text"]
-                        .as_str()
-                        .ok_or_else(|| anyhow!("no text in Anthropic response"))?
-                        .to_string());
-                }
-                Err(last_err.unwrap_or_else(|| anyhow!("Anthropic request failed")))
-            }
-
-            Provider::Ollama { base_url, model, client } => {
-                let _ = model_override;
-                let num_ctx: u32 = std::env::var("ROCKY_OLLAMA_NUM_CTX")
-                    .ok()
-                    .and_then(|v| v.parse().ok())
-                    .unwrap_or(16384);
-                let payload = json!({
-                    "model": model,
-                    "messages": [
-                        {"role": "system", "content": system},
-                        {"role": "user", "content": user}
-                    ],
-                    "stream": false,
-                    "options": {
-                        "num_ctx": num_ctx,
-                        "num_predict": max_tokens
-                    }
-                });
-
-                // Local Ollama can drop connections under sustained load (e.g. while
-                // generating several question banks back-to-back). Retry transport
-                // and 5xx errors with backoff before bailing, but fail fast on 4xx.
-                let mut last_err: Option<anyhow::Error> = None;
-                for attempt in 0..3 {
-                    if attempt > 0 {
-                        std::thread::sleep(std::time::Duration::from_millis(500 * (1 << attempt)));
-                    }
-                    match client
-                        .post(format!("{base_url}/api/chat"))
-                        .json(&payload)
-                        .send()
-                    {
-                        Ok(resp) => {
-                            let status = resp.status();
-                            if !status.is_success() {
-                                let body = resp.text().unwrap_or_default();
-                                let detail = serde_json::from_str::<Value>(&body)
-                                    .ok()
-                                    .and_then(|v| v["error"].as_str().map(|s| s.to_string()))
-                                    .unwrap_or(body);
-                                if status.is_client_error() {
-                                    return Err(anyhow!("Ollama API error {status}: {detail}"));
-                                }
-                                last_err = Some(anyhow!("Ollama API error {status}: {detail}"));
-                                continue;
-                            }
-                            let data: Value = match resp.json() {
-                                Ok(v) => v,
-                                Err(e) => { last_err = Some(anyhow!(e)); continue; }
-                            };
-                            if let Some(s) = data["message"]["content"]
-                                .as_str()
-                                .or_else(|| data["response"].as_str())
-                            {
-                                return Ok(s.to_string());
-                            }
-                            last_err = Some(anyhow!("no message content from Ollama"));
-                        }
-                        Err(e) => { last_err = Some(anyhow!(e)); }
-                    }
-                }
-                Err(last_err.unwrap_or_else(|| anyhow!("ollama request failed")))
-            }
-        }
+        self.transport.complete(system, user, model_override, max_tokens)
     }
 
     pub fn extract_topics_from_diff(&self, commit_msg: &str, diff: &str) -> Result<Vec<TopicInfo>> {
@@ -923,10 +958,28 @@ fn strip_code_fence(s: &str) -> &str {
 mod tests {
     use super::*;
 
+    struct MockTransport(String);
+    impl LlmTransport for MockTransport {
+        fn complete(&self, _s: &str, _u: &str, _m: Option<&str>, _mt: u32) -> Result<String> {
+            Ok(self.0.clone())
+        }
+    }
+
     #[test]
     fn strip_code_fence_handles_case_and_crlf() {
         assert_eq!(strip_code_fence("```JSON\r\n{\"a\":1}\r\n```"), "{\"a\":1}");
         assert_eq!(strip_code_fence("Here:\n```json\n[1,2]\n```"), "[1,2]");
         assert_eq!(strip_code_fence("{\"ok\":true}"), "{\"ok\":true}");
+    }
+
+    #[test]
+    fn mock_transport_parses_duplicate_check() {
+        let t_yes = Teacher::with_transport(Box::new(MockTransport(r#"```json
+{"duplicate": true}
+```"#.to_string())));
+        assert!(t_yes.is_duplicate_pair("WAL Mode", "Write-Ahead Log", "desc a", "desc b").unwrap());
+
+        let t_no = Teacher::with_transport(Box::new(MockTransport(r#"{"duplicate": false}"#.to_string())));
+        assert!(!t_no.is_duplicate_pair("WAL Mode", "FSRS", "desc a", "desc b").unwrap());
     }
 }

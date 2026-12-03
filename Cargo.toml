@@ -1,7 +1,7 @@
 [package]
 name = "rocky"
 version = "0.1.0"
-edition = "2021"
+edition = "2024"
 license = "Apache-2.0"
 description = "Personal Knowledge Graph that spaces-repeats whatever you ship — observe what your AI agent built, quiz yourself so you don't lose the thread."
 repository = "https://github.com/NVME-git/rocky"
@@ -32,7 +32,7 @@ colored = "3"
 anyhow = "1"
 dirs = "6"
 axum = "0.8"
-tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal"] }
 tempfile = "3"
 
 [profile.release]

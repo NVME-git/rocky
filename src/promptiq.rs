@@ -37,11 +37,10 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 ";
 
 fn db_path() -> PathBuf {
-    if let Ok(custom) = std::env::var("ROCKY_HOME") {
-        if !custom.is_empty() {
+    if let Ok(custom) = std::env::var("ROCKY_HOME")
+        && !custom.is_empty() {
             return PathBuf::from(custom).join("prompts.db");
         }
-    }
     dirs::home_dir().unwrap_or_else(|| PathBuf::from(".")).join(".rocky").join("prompts.db")
 }
 
@@ -515,11 +514,10 @@ pub fn print_recent_human(n: usize) -> Result<()> {
         println!("    [{score:>3}] {llm_marker} {} — {}",
             p.source.as_str().dimmed(),
             trunc);
-        if let Some(f) = &p.feedback {
-            if !f.is_empty() {
+        if let Some(f) = &p.feedback
+            && !f.is_empty() {
                 println!("          {}", f.dimmed());
             }
-        }
     }
     Ok(())
 }
@@ -544,9 +542,8 @@ pub fn ensure_migrated(db: &Db) -> Result<()> {
         .filter(|r| !r.is_empty())
         .collect();
     // The current dir's .rocky is a likely candidate too even if not in the PKG.
-    if let Ok(cwd) = std::env::current_dir() {
-        if let Some(s) = cwd.to_str() { repos.insert(s.to_string()); }
-    }
+    if let Ok(cwd) = std::env::current_dir()
+        && let Some(s) = cwd.to_str() { repos.insert(s.to_string()); }
 
     let mut imported = 0i64;
     for repo in repos {

@@ -19,3 +19,7 @@ extensions/vscode/*.vsix
 # Browser extension
 extensions/browser/node_modules/
 extensions/browser/dist/
+
+# Web frontend (Vite + TypeScript)
+web/node_modules/
+web/dist/

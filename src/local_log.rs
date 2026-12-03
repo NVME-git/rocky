@@ -16,15 +16,13 @@ pub fn repo_root() -> PathBuf {
     if let Ok(out) = std::process::Command::new("git")
         .args(["rev-parse", "--show-toplevel"])
         .output()
-    {
-        if out.status.success() {
+        && out.status.success() {
             let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
             if !s.is_empty() {
                 let p = PathBuf::from(&s);
                 return p.canonicalize().unwrap_or(p);
             }
         }
-    }
     std::env::current_dir()
         .and_then(|p| p.canonicalize())
         .unwrap_or_else(|_| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
@@ -161,15 +159,13 @@ pub fn git_post_commit_hook_path() -> PathBuf {
         .args(["rev-parse", "--git-path", "hooks/post-commit"])
         .current_dir(&root)
         .output()
-    {
-        if out.status.success() {
+        && out.status.success() {
             let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
             if !s.is_empty() {
                 let p = PathBuf::from(&s);
                 return if p.is_absolute() { p } else { root.join(p) };
             }
         }
-    }
     root.join(".git/hooks/post-commit")
 }
 

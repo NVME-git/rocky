@@ -39,11 +39,10 @@ fn generate_auth_token() -> String {
     #[cfg(unix)]
     {
         use std::io::Read;
-        if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
-            if f.read_exact(&mut bytes).is_ok() {
+        if let Ok(mut f) = std::fs::File::open("/dev/urandom")
+            && f.read_exact(&mut bytes).is_ok() {
                 filled = true;
             }
-        }
     }
     if !filled {
         // Portable fallback using OS-seeded RandomState (BCryptGenRandom / getrandom)
@@ -94,23 +93,19 @@ fn extract_cookie_token(headers: &HeaderMap) -> Option<&str> {
 }
 
 fn has_valid_api_token(headers: &HeaderMap, expected: &str) -> bool {
-    if let Some(tok) = extract_cookie_token(headers) {
-        if constant_time_eq(tok, expected) {
+    if let Some(tok) = extract_cookie_token(headers)
+        && constant_time_eq(tok, expected) {
             return true;
         }
-    }
-    if let Some(auth) = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()) {
-        if let Some(bearer) = auth.strip_prefix("Bearer ").or_else(|| auth.strip_prefix("bearer ")) {
-            if constant_time_eq(bearer.trim(), expected) {
+    if let Some(auth) = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok())
+        && let Some(bearer) = auth.strip_prefix("Bearer ").or_else(|| auth.strip_prefix("bearer "))
+            && constant_time_eq(bearer.trim(), expected) {
                 return true;
             }
-        }
-    }
-    if let Some(tok) = headers.get("x-rocky-token").and_then(|v| v.to_str().ok()) {
-        if constant_time_eq(tok.trim(), expected) {
+    if let Some(tok) = headers.get("x-rocky-token").and_then(|v| v.to_str().ok())
+        && constant_time_eq(tok.trim(), expected) {
             return true;
         }
-    }
     false
 }
 
@@ -149,11 +144,10 @@ async fn security_middleware(
     }
 
     // Block cross-origin requests (replaces CorsLayer::permissive)
-    if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
-        if host.is_empty() || !origin_matches_host(origin, host) {
+    if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok())
+        && (host.is_empty() || !origin_matches_host(origin, host)) {
             return StatusCode::FORBIDDEN.into_response();
         }
-    }
 
     // Enforce token auth on all /api/* routes
     if req.uri().path().starts_with("/api/") && !has_valid_api_token(headers, &state.auth_token) {
@@ -259,9 +253,34 @@ pub fn run(db: &Db, cfg: &Config) -> Result<()> {
                 .spawn();
         }
 
-        axum::serve(listener, app).await?;
+        axum::serve(listener, app)
+            .with_graceful_shutdown(shutdown_signal())
+            .await?;
         Ok(())
     })
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        if let Ok(mut sig) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            sig.recv().await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
+    }
 }
 
 // ── routes ───────────────────────────────────────────────────────────────────
@@ -278,8 +297,8 @@ async fn serve_app(
 ) -> Response {
     // 1. Token provided via launch URL (?token=...) → set HttpOnly cookie and
     //    redirect to / so the secret doesn't linger in the URL bar or history.
-    if let Some(tok) = q.token.as_deref() {
-        if constant_time_eq(tok.trim(), &state.auth_token) {
+    if let Some(tok) = q.token.as_deref()
+        && constant_time_eq(tok.trim(), &state.auth_token) {
             let cookie = format!(
                 "{AUTH_COOKIE_NAME}={}; HttpOnly; SameSite=Strict; Path=/",
                 state.auth_token
@@ -290,7 +309,6 @@ async fn serve_app(
             }
             return resp;
         }
-    }
 
     // 2. Valid session cookie → serve the app.
     if has_valid_api_token(&headers, &state.auth_token) {
@@ -617,6 +635,7 @@ fn build_data_json(db: &Db, cfg: &Config) -> Result<Value> {
         repo_topics.entry(repo).or_default().push(n);
     }
 
+    let scores_map = db.all_recent_review_scores(3)?;
     for (repo, nodes_in_repo) in &repo_topics {
         let mut domain_counts: Map<String, Value> = Map::new();
         let mut known = 0u32;
@@ -624,7 +643,8 @@ fn build_data_json(db: &Db, cfg: &Config) -> Result<Value> {
         let mut gap = 0u32;
 
         for n in nodes_in_repo {
-            let (_, _, recall) = db.node_recall(n);
+            let scores = scores_map.get(&n.id).map(Vec::as_slice).unwrap_or(&[]);
+            let (_, _, recall) = Db::node_recall_with_scores(n, scores);
             let cls = fsrs::classify(recall);
             match cls {
                 "known" => known += 1,
@@ -753,16 +773,19 @@ fn build_data_json(db: &Db, cfg: &Config) -> Result<Value> {
     let layout = compute_space_layout(&topic_nodes, &stars, user_id);
     let pos_of = |id: &str| layout.get(id).copied().unwrap_or_default();
 
+    let reviews_map = db.all_reviews_grouped()?;
     let mut nodes_json: Vec<Value> = topic_nodes
         .iter()
         .map(|n| {
-            let (r, m, recall) = db.node_recall(n);
+            let scores = scores_map.get(&n.id).map(Vec::as_slice).unwrap_or(&[]);
+            let (r, m, recall) = Db::node_recall_with_scores(n, scores);
             let cls = fsrs::classify(recall);
-            let in_grace = db.is_in_grace_period(n);
-            let reviews: Vec<Value> = db
-                .get_reviews(&n.id)
-                .unwrap_or_default()
-                .into_iter()
+            let in_grace = Db::is_in_grace_period_with_scores(n, scores);
+            let reviews: Vec<Value> = reviews_map
+                .get(&n.id)
+                .map(|v| v.as_slice())
+                .unwrap_or(&[])
+                .iter()
                 .map(|rev| {
                     json!({
                         "date": rev.reviewed_at, "question": rev.question,
@@ -859,21 +882,19 @@ fn build_data_json(db: &Db, cfg: &Config) -> Result<Value> {
     if let Ok(entries) = std::fs::read_dir(&summaries_dir) {
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) == Some("txt") {
-                if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-                    if let Ok(summary) = std::fs::read_to_string(&path) {
+            if path.extension().and_then(|e| e.to_str()) == Some("txt")
+                && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+                    && let Ok(summary) = std::fs::read_to_string(&path) {
                         repo_summaries
                             .insert(stem.to_string(), Value::String(summary.trim().to_string()));
                     }
-                }
-            }
         }
     }
 
-    let atrophy = atrophy_score(db, &topic_nodes);
-    let domain_health = domain_health_breakdown(db, &topic_nodes);
-    let due_for_review = due_for_review_list(db, &topic_nodes, 8);
-    let recently_added = recently_added_list(db, &topic_nodes, 8);
+    let atrophy = atrophy_score(&scores_map, &topic_nodes);
+    let domain_health = domain_health_breakdown(&scores_map, &topic_nodes);
+    let due_for_review = due_for_review_list(&scores_map, &topic_nodes, 8);
+    let recently_added = recently_added_list(&scores_map, &topic_nodes, 8);
 
     // Rocky Days + Rocky Streak — engagement counters that sit alongside
     // Rocky IQ and PromptIQ on the dashboard. Cheap reads; computed every
@@ -942,20 +963,24 @@ fn build_data_json(db: &Db, cfg: &Config) -> Result<Value> {
 /// score = (sum contribution) / (sum weight) normalized into 0..1 by /0.6.
 /// `recall_now` (= retrievability × mastery) catches both "I forgot it" and
 /// "I never knew it" — a topic the user just answered wrong is correctly atrophied.
-fn atrophy_score(db: &crate::db::Db, nodes: &[&crate::node::Node]) -> f64 {
+fn atrophy_score(
+    scores_map: &std::collections::HashMap<String, Vec<f64>>,
+    nodes: &[&crate::node::Node],
+) -> f64 {
     let today = chrono::Local::now().date_naive();
     let mut total_weight = 0.0_f64;
     let mut total_contrib = 0.0_f64;
     for n in nodes {
+        let scores = scores_map.get(&n.id).map(Vec::as_slice).unwrap_or(&[]);
         // 48-hour grace period for newly extracted, unreviewed topics so shipping
         // code never immediately punishes Rocky IQ.
-        if db.is_in_grace_period(n) {
+        if Db::is_in_grace_period_with_scores(n, scores) {
             continue;
         }
         let days = (today - n.created_at).num_days() as f64;
         let weight = (1.0_f64 - (days / 60.0_f64)).max(0.0);
         if weight == 0.0 { continue; }
-        let (_, _, recall) = db.node_recall(n);
+        let (_, _, recall) = Db::node_recall_with_scores(n, scores);
         let decay = (0.6_f64 - recall).max(0.0);
         total_weight += weight;
         total_contrib += weight * decay;
@@ -966,13 +991,17 @@ fn atrophy_score(db: &crate::db::Db, nodes: &[&crate::node::Node]) -> f64 {
     ((total_contrib / total_weight) / 0.6).clamp(0.0, 1.0)
 }
 
-fn domain_health_breakdown(db: &crate::db::Db, nodes: &[&crate::node::Node]) -> Vec<Value> {
+fn domain_health_breakdown(
+    scores_map: &std::collections::HashMap<String, Vec<f64>>,
+    nodes: &[&crate::node::Node],
+) -> Vec<Value> {
     use std::collections::HashMap;
     #[derive(Default)] struct Bucket { sum_r: f64, n: u32, known: u32, fading: u32, gap: u32 }
     let mut by_domain: HashMap<String, Bucket> = HashMap::new();
     for n in nodes {
         let d = if n.domain.is_empty() { "Other" } else { n.domain.as_str() };
-        let (_, _, recall) = db.node_recall(n);
+        let scores = scores_map.get(&n.id).map(Vec::as_slice).unwrap_or(&[]);
+        let (_, _, recall) = Db::node_recall_with_scores(n, scores);
         let cls = fsrs::classify(recall);
         let b = by_domain.entry(d.to_string()).or_default();
         b.sum_r += recall; b.n += 1;
@@ -994,38 +1023,50 @@ fn domain_health_breakdown(db: &crate::db::Db, nodes: &[&crate::node::Node]) -> 
     out
 }
 
-fn due_for_review_list(db: &crate::db::Db, nodes: &[&crate::node::Node], limit: usize) -> Vec<Value> {
+fn due_for_review_list(
+    scores_map: &std::collections::HashMap<String, Vec<f64>>,
+    nodes: &[&crate::node::Node],
+    limit: usize,
+) -> Vec<Value> {
     let mut scored: Vec<(f64, &crate::node::Node)> = nodes.iter()
         .map(|n| {
-            let (_, _, recall) = db.node_recall(n);
+            let scores = scores_map.get(&n.id).map(Vec::as_slice).unwrap_or(&[]);
+            let (_, _, recall) = Db::node_recall_with_scores(n, scores);
             (recall, *n)
         })
         .collect();
     scored.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-    scored.into_iter().take(limit).map(|(recall, n)| json!({
+    scored.into_iter().take(limit).map(|(recall, n)| {
+        let scores = scores_map.get(&n.id).map(Vec::as_slice).unwrap_or(&[]);
+        json!({
         "id": n.id, "topic": n.topic, "domain": n.domain,
         "repo": if n.repo.is_empty() { "Other" } else { &n.repo },
         "recall_now": recall,
         "classification": fsrs::classify(recall),
-        "in_grace_period": db.is_in_grace_period(n),
+        "in_grace_period": Db::is_in_grace_period_with_scores(n, scores),
         "review_count": n.review_count,
         "encounter_count": n.encounter_count,
         "last_reviewed": n.last_reviewed.to_string(),
         "last_encountered": n.last_encountered.to_string(),
-    })).collect()
+    })}).collect()
 }
 
-fn recently_added_list(db: &crate::db::Db, nodes: &[&crate::node::Node], limit: usize) -> Vec<Value> {
+fn recently_added_list(
+    scores_map: &std::collections::HashMap<String, Vec<f64>>,
+    nodes: &[&crate::node::Node],
+    limit: usize,
+) -> Vec<Value> {
     let mut by_date: Vec<&&crate::node::Node> = nodes.iter().collect();
     by_date.sort_by_key(|a| std::cmp::Reverse(a.created_at));
     by_date.into_iter().take(limit).map(|n| {
-        let (_, _, recall) = db.node_recall(n);
+        let scores = scores_map.get(&n.id).map(Vec::as_slice).unwrap_or(&[]);
+        let (_, _, recall) = Db::node_recall_with_scores(n, scores);
         json!({
             "id": n.id, "topic": n.topic, "domain": n.domain,
             "repo": if n.repo.is_empty() { "Other" } else { &n.repo },
             "recall_now": recall,
             "classification": fsrs::classify(recall),
-            "in_grace_period": db.is_in_grace_period(n),
+            "in_grace_period": Db::is_in_grace_period_with_scores(n, scores),
             "review_count": n.review_count,
             "encounter_count": n.encounter_count,
             "created_at": n.created_at.to_string(),

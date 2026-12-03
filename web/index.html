@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Rocky</title>
+</head>
+<body>
+
+<div id="sidebar">
+  <button id="sidebar-toggle-btn" class="sidebar-toggle" onclick="toggleSidebar()" title="Collapse sidebar" aria-label="Toggle sidebar">‹</button>
+  <div class="logo"><span class="logo-icon">◈</span><span class="logo-text">Rocky</span></div>
+  <div class="nav">
+    <button class="nav-btn active" data-tab="dashboard" onclick="switchTab('dashboard')" title="Dashboard"><span class="nav-icon">⊞</span><span class="nav-label">Dashboard</span></button>
+    <button class="nav-btn" data-tab="map" onclick="switchTab('map')" title="Explorer"><span class="nav-icon">◉</span><span class="nav-label">Explorer</span></button>
+    <button class="nav-btn" data-tab="queue" onclick="switchTab('queue')" title="Review Queue"><span class="nav-icon">⊟</span><span class="nav-label">Review Queue</span></button>
+    <button class="nav-btn" data-tab="recycle" onclick="switchTab('recycle')" title="Recycle Bin — discarded topics, restore or delete permanently"><span class="nav-icon">🗑</span><span class="nav-label">Recycle Bin</span><span class="nav-ext" id="recycle-count" style="display:none"></span></button>
+    <button class="nav-btn" data-tab="feedback" onclick="switchTab('feedback')" title="Feedback"><span class="nav-icon">✎</span><span class="nav-label">Feedback</span></button>
+    <a class="nav-btn" href="https://nvme-git.github.io/rocky/" target="_blank" rel="noopener" title="Open the Rocky docs in a new tab"><span class="nav-icon">?</span><span class="nav-label">Docs</span><span class="nav-ext">↗</span></a>
+  </div>
+  <div class="spacer"></div>
+  <div class="stats" id="top-stats">
+    <span id="stat-topics"><b>—</b> topics</span>
+    <span id="stat-projects"><b>—</b> projects</span>
+    <span id="stat-edges"><b>—</b> edges</span>
+  </div>
+</div>
+
+<div id="main-pane">
+<div id="loading-bar"></div>
+
+<!-- DASHBOARD TAB -->
+<div id="tab-dashboard" class="tab-content active">
+  <div id="dashboard-feedback"></div>
+  <div class="iq-row">
+    <!-- Engagement counters first (Days + Streak), then the rated IQs.
+         Counters set the "have I shown up?" baseline; IQs are "how well?". -->
+    <div class="atrophy-banner iq-counter" data-metric="days" title="Distinct days you've recorded a review (quiz or self-assessment)">
+      <div class="label">Learning Days</div>
+      <div class="score-value" id="rocky-days-value">—</div>
+      <div class="score-meta" id="rocky-days-meta">days reviewed</div>
+    </div>
+    <div class="atrophy-banner iq-counter" data-metric="streak" id="rocky-streak-tile" title="Consecutive days of at least one review — extends if you review today (or yesterday until midnight)">
+      <div class="label">Learning Streak</div>
+      <div class="score-value" id="rocky-streak-value">—</div>
+      <div class="score-meta" id="rocky-streak-meta">consecutive days</div>
+    </div>
+    <div class="atrophy-banner iq-half">
+      <div class="iq-half-head">
+        <span class="label">Rocky IQ</span>
+        <span class="iq-trend" id="atrophy-trend">—</span>
+      </div>
+      <div class="iq-half-mid">
+        <span class="score-value" id="atrophy-value">—</span>
+        <svg class="iq-spark" id="atrophy-spark" preserveAspectRatio="none"></svg>
+      </div>
+      <span class="score-meta" id="atrophy-meta">how well you are retaining recent material</span>
+      <!-- Kept for JS compatibility (renderDashboard still writes .style.width
+           here). Visually hidden — the sparkline now carries the trend; a
+           redundant fill bar was eating vertical space. -->
+      <div class="score-bar" hidden><div class="score-fill" id="atrophy-fill"></div></div>
+    </div>
+    <div class="atrophy-banner iq-half" id="prompt-iq-banner" title="Click for recent prompts" style="cursor:pointer" onclick="openPromptIqModal()">
+      <div class="iq-half-head">
+        <span class="label">Prompt IQ</span>
+        <span class="iq-trend" id="prompt-iq-trend">—</span>
+      </div>
+      <div class="iq-half-mid">
+        <span class="score-value" id="prompt-iq-value">—</span>
+        <svg class="iq-spark" id="prompt-iq-spark" preserveAspectRatio="none"></svg>
+      </div>
+      <span class="score-meta" id="prompt-iq-meta">how well you direct your AI agents</span>
+      <div class="score-bar" hidden><div class="score-fill" id="prompt-iq-fill"></div></div>
+    </div>
+  </div>
+  <div class="dash-row dash-row-5">
+    <!-- Stacked column: Recently on top, Due below. Together they take one
+         narrow-tile-width column to free horizontal room for the three
+         visualisations on the right. -->
+    <div class="dash-stack">
+      <div class="dash-card dash-card-narrow">
+        <div class="dc-h"><span>Recently</span><span class="dc-pill" id="recent-pill">—</span></div>
+        <div class="dash-list" id="recent-list"></div>
+      </div>
+      <div class="dash-card dash-card-narrow">
+        <div class="dc-h"><span>Due</span><span class="dc-pill" id="due-pill">—</span></div>
+        <div class="dash-list" id="due-list"></div>
+      </div>
+    </div>
+    <div class="dash-card">
+      <div class="dc-h"><span>Domain health</span><span class="dc-pill" id="dh-pill">—</span></div>
+      <!-- Two highlight badges above the per-domain bars: the domain
+           with the highest current average recall, and the one whose
+           recent review scores have improved most over the last fortnight. -->
+      <div class="domain-badges">
+        <div class="domain-badge" id="domain-strongest">
+          <span class="db-label">Strongest</span>
+          <span class="db-chip" data-domain="">—</span>
+        </div>
+        <div class="domain-badge" id="domain-improved">
+          <span class="db-label">Most improved</span>
+          <span class="db-chip" data-domain="">—</span>
+        </div>
+      </div>
+      <div class="domain-bars" id="domain-bars"></div>
+    </div>
+    <div class="dash-card viz-box-card">
+      <p class="section-title" style="margin-bottom:2px">Domain topics</p>
+      <p class="dash-hint">click a slice to open that domain in the Explorer</p>
+      <svg id="domain-mix-svg"></svg>
+    </div>
+    <div class="dash-card viz-box-card">
+      <p class="section-title" style="margin-bottom:2px">Cross-project topics</p>
+      <p class="dash-hint">click a ribbon to inspect the topics shared between two projects</p>
+      <svg id="chord-svg"></svg>
+    </div>
+  </div>
+
+  <p class="section-title" style="margin-top:8px">Projects</p>
+  <div class="cards-grid" id="cards-grid"></div>
+  <div class="viz-full">
+    <div class="timeline-header">
+      <p class="section-title" style="margin-bottom:0">Knowledge timeline</p>
+      <div class="timeline-modes">
+        <button class="timeline-mode-btn active" data-mode="repo" onclick="setTimelineMode('repo')">By project</button>
+        <button class="timeline-mode-btn" data-mode="domain" onclick="setTimelineMode('domain')">By domain</button>
+      </div>
+    </div>
+    <p class="dash-hint">click any topic dot to warp to it in the Explorer with its details open</p>
+    <svg id="timeline-svg"></svg>
+  </div>
+</div>
+
+<!-- REVIEW QUEUE TAB -->
+<div id="tab-queue" class="tab-content">
+  <div class="queue-toolbar">
+    <input id="queue-search" type="search" placeholder="Search topics or descriptions… (/)" oninput="renderQueue()" autocomplete="off">
+    <label style="font-size:11px;color:#555e7a">Sort by</label>
+    <select id="queue-sort" onchange="renderQueue()">
+      <option value="recent" selected>Most recently added</option>
+      <option value="recall">Lowest recall first</option>
+      <option value="frontier">Most connected to Known</option>
+      <option value="reviews">Fewest reviews</option>
+      <option value="alpha">Alphabetical</option>
+    </select>
+    <label style="font-size:11px;color:#555e7a">Filter</label>
+    <select id="queue-filter" onchange="renderQueue()">
+      <option value="all">All topics</option>
+      <option value="frontier">🧭 Frontier (next to Known)</option>
+      <option value="due">Due (recall &lt; 70%)</option>
+      <option value="critical">Critical (recall &lt; 40%)</option>
+      <option value="grace">In grace period (⏳ 48h)</option>
+      <option value="known">✓ Known (recall ≥ 60%)</option>
+    </select>
+    <label style="font-size:11px;color:#555e7a">Domain</label>
+    <select id="queue-domain" onchange="renderQueue()">
+      <option value="">All domains</option>
+    </select>
+    <label style="font-size:11px;color:#555e7a">Project</label>
+    <select id="queue-project" onchange="renderQueue()">
+      <option value="">All projects</option>
+    </select>
+    <span class="qt-count" id="queue-count">— topics</span>
+    <button onclick="quizFromQueue()" title="Instant zero-LLM flashcard drill on top 5 filtered topics">Flashcards (5)</button>
+    <button onclick="copyQueueAgentPrompt('quiz', this)" title="Copy /rocky-quiz prompt for top 5 filtered topics to paste in AGY / Claude Code / OpenCode">Copy Agent Quiz</button>
+    <button onclick="copyQueueAgentPrompt('teacher', this)" title="Copy /rocky-quiz --mode teacher prompt for top 5 filtered topics">Copy Teacher</button>
+    <button onclick="copyQueueAgentPrompt('feynman', this)" title="Copy /rocky-quiz --mode feynman prompt — teach the agent in plain English without jargon">Copy Feynman</button>
+    <div id="queue-feedback" class="queue-toolbar-feedback"></div>
+  </div>
+  <div class="queue-table" id="queue-table"></div>
+</div>
+
+
+<!-- KNOWLEDGE MAP TAB (space view) -->
+<div id="tab-map" class="tab-content">
+  <div id="map-canvas-host"></div>
+  <div id="map-hint">drag to pan · scroll to zoom · click a star below to warp</div>
+
+  <!-- top-left: search -->
+  <div id="map-top">
+    <div id="map-search-wrap">
+      <input id="map-search" type="text" placeholder="Search topics, domains, descriptions… (/)" oninput="onMapSearch()" autocomplete="off">
+      <div id="map-results"></div>
+    </div>
+  </div>
+
+  <!-- bottom-center: warp HUD -->
+  <div id="chart-list"></div>
+  <div id="warp-hud">
+    <label id="chart-toggle" title="Chart your own learning pathway — pick topics as you explore, then quiz on them all at once.">
+      <input type="checkbox" id="chart-mode" onchange="toggleChartMode()">
+      <span>📍 Chart</span>
+    </label>
+    <button id="chart-quiz-btn" onclick="quizChartedTopics()" title="Flashcard drill on every charted topic" style="display:none">Flashcards <span id="chart-quiz-count">0</span></button>
+    <button id="chart-teach-btn" onclick="copyChartedAgentPrompt('teacher', this)" title="Copy /rocky-quiz --mode teacher prompt for every charted topic" style="display:none">Teach</button>
+    <button id="chart-feynman-btn" onclick="copyChartedAgentPrompt('feynman', this)" title="Copy /rocky-quiz --mode feynman prompt — explain charted topics without jargon" style="display:none">Feynman</button>
+    <span class="warp-sep" id="chart-sep" style="display:none"></span>
+    <button class="warp-btn warp-home" onclick="warpHome()" title="Warp to you (centre of the map)">
+      <span class="warp-dot"></span><span>You</span>
+    </button>
+    <span class="warp-sep"></span>
+    <div id="warp-stars"></div>
+    <span class="warp-sep"></span>
+    <button class="warp-btn warp-back-btn" onclick="warpBack()" title="Previous location" id="warp-back-btn">← back</button>
+    <select id="map-status-filter" onchange="setMapStatusFilter(this.value)" title="Spotlight topics by recall, frontier, or 48h grace status">
+      <option value="">All states</option>
+      <option value="frontier">🧭 Frontier (next to Known)</option>
+      <option value="due">Due (&lt; 70%)</option>
+      <option value="gap">Critical (&lt; 40%)</option>
+      <option value="grace">⏳ Grace (48h)</option>
+      <option value="known">Known (≥ 60%)</option>
+    </select>
+    <select id="map-project-filter" onchange="setMapProjectFilter(this.value)" title="Dim topics outside the selected project">
+      <option value="">All projects</option>
+    </select>
+  </div>
+
+  <div id="taxonomy-panel">
+    <button class="panel-close" onclick="closeTaxPanel()">×</button>
+    <p class="panel-h">Taxonomy</p>
+    <ul id="tax-list"></ul>
+  </div>
+  <div id="detail-panel">
+    <button class="panel-close" onclick="closeDetailPanel()">×</button>
+    <div id="detail-content"></div>
+  </div>
+</div>
+
+
+<!-- FEEDBACK TAB -->
+<div id="tab-recycle" class="tab-content">
+  <div class="recycle-wrap">
+    <div class="recycle-head">
+      <h2>Recycle Bin</h2>
+      <p>Discarded topics live here. <b>Restore</b> brings them back into the live PKG. <b>Delete permanently</b> drops them and their reviews/edges — that one's final.</p>
+    </div>
+    <div class="recycle-toolbar">
+      <span class="recycle-count" id="recycle-count-label">— topics</span>
+      <span class="recycle-spacer"></span>
+      <button class="recycle-empty-btn" id="recycle-empty-btn" onclick="recycleEmptyAll()" disabled>Empty bin</button>
+    </div>
+    <div class="recycle-list" id="recycle-list">
+      <p class="recycle-empty-msg">Loading…</p>
+    </div>
+  </div>
+</div>
+
+<div id="tab-feedback" class="tab-content">
+  <div class="fb-wrap">
+    <div class="fb-head">
+      <h2>Feedback</h2>
+      <p>Pop your ideas, gripes, or wishlists in here to help Rocky improve. You can also hold the mic and speak — your transcript gets appended to the end. Saved locally to <code>~/.rocky/FEEDBACK.md</code>.</p>
+      <p class="fb-cta">Rocky doesn't track you or your activity — nothing about how you use this tool leaves your machine. That's why feedback has to come the old-fashioned way: send what you've written to
+        <code class="fb-email">rocky@nabeelvandayar.com</code>
+        <button class="fb-email-copy" onclick="feedbackCopyEmail(this)" title="Copy email address">copy</button>
+        — every message lands in front of a human.
+      </p>
+    </div>
+    <textarea id="feedback-textarea" placeholder="What's on your mind? What's working? What's not?"></textarea>
+    <div class="fb-mic-hint" id="feedback-mic-hint"></div>
+    <div class="fb-actions">
+      <button class="fb-btn fb-mic" id="feedback-mic-btn"
+        title="Hold to record · release to append to the end"
+        onmousedown="feedbackMicStart(event)" onmouseup="feedbackMicStop(event)"
+        onmouseleave="feedbackMicStop(event)"
+        ontouchstart="feedbackMicStart(event)" ontouchend="feedbackMicStop(event)">🎤</button>
+      <button class="fb-btn fb-save" onclick="feedbackSave()">Save</button>
+      <button class="fb-btn fb-copy" onclick="feedbackCopy()">Copy</button>
+      <button class="fb-btn fb-share" onclick="feedbackShare()">Share with Rocky</button>
+    </div>
+    <div class="fb-status" id="feedback-status"></div>
+  </div>
+</div>
+</div><!-- /#main-pane -->
+
+<!-- GENERIC PICKER MODAL — used by cross-project topics, etc. -->
+<div id="picker-overlay" role="dialog" aria-modal="true" aria-labelledby="picker-title" onclick="closePickerModal(event)">
+  <div id="picker-modal" onclick="event.stopPropagation()">
+    <div id="picker-head" class="piq-head">
+      <div>
+        <div class="piq-title" id="picker-title">—</div>
+        <div class="piq-sub" id="picker-sub">—</div>
+      </div>
+      <button class="piq-close" onclick="closePickerModal()" aria-label="Close">×</button>
+    </div>
+    <div id="picker-body"></div>
+  </div>
+</div>
+
+<!-- PROMPTIQ RECENT-PROMPTS MODAL -->
+<div id="piq-overlay" role="dialog" aria-modal="true" aria-labelledby="piq-modal-title" onclick="closePromptIqModal(event)">
+  <div id="piq-modal" onclick="event.stopPropagation()">
+    <div id="piq-head" class="piq-head">
+      <div>
+        <div class="piq-title" id="piq-modal-title">Recent prompts</div>
+        <div class="piq-sub" id="piq-sub">—</div>
+      </div>
+      <button class="piq-close" onclick="closePromptIqModal()" aria-label="Close">×</button>
+    </div>
+    <div id="piq-body"></div>
+  </div>
+</div>
+
+<!-- QUIZ OVERLAY -->
+<div id="quiz-overlay">
+  <div id="quiz-modal">
+    <div id="quiz-body">
+      <div class="qm-progress-bar"><div class="qm-progress-fill" id="qm-progress"></div></div>
+      <div class="qm-meta" id="qm-meta"></div>
+      <div class="qm-flip" id="qm-flip">
+        <div class="qm-flip-inner">
+          <!-- FRONT: question + spoken self-check + self-assessment -->
+          <div class="qm-face qm-face-front">
+            <p class="qm-question" id="qm-question"></p>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <button class="qm-clue-toggle" id="clue-toggle" onclick="toggleClue()">Show clue</button>
+              <button type="button" class="qm-mic-btn" id="mic-btn"
+                      title="Hold to speak your answer · release to transcribe for spoken self-check"
+                      onmousedown="startMic(event)" onmouseup="stopMic(event)"
+                      onmouseleave="stopMic(event)"
+                      ontouchstart="startMic(event)" ontouchend="stopMic(event)">
+                <span class="mic-icon">🎤</span>
+              </button>
+            </div>
+            <div class="qm-clue" id="qm-clue"></div>
+            <div class="qm-mic-hint" id="mic-hint"></div>
+            <div class="qm-assess-row" id="assess-row">
+              <button class="qm-assess-btn" data-score="0.15" onclick="selfAssess(0.15)"><span class="score-label">✗</span>Don't know</button>
+              <button class="qm-assess-btn" data-score="0.5" onclick="selfAssess(0.5)"><span class="score-label">~</span>Partly</button>
+              <button class="qm-assess-btn" data-score="0.85" onclick="selfAssess(0.85)"><span class="score-label">✓</span>Know it</button>
+              <button class="qm-assess-btn" data-score="1.0" onclick="selfAssess(1.0)"><span class="score-label">★</span>Mastered</button>
+            </div>
+          </div>
+          <!-- BACK: user words + revealed reference answer -->
+          <div class="qm-face qm-face-back">
+            <div class="qm-eval-status" id="qm-eval-status">Recorded</div>
+            <div class="user-words-box" id="qm-user-words" style="display:none"></div>
+            <details class="ref-details" id="qm-ref-details" open>
+              <summary>Show reference answer ▸</summary>
+              <div class="qm-canonical" id="qm-canonical">—</div>
+            </details>
+            <div class="qm-feedback" id="llm-feedback" style="display:none"></div>
+            <div class="rocky-quote" id="rocky-quote" style="display:none"></div>
+            <button class="qm-next-btn" id="llm-next" onclick="nextQuestion()">Next →</button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div id="quiz-summary">
+      <p class="qs-title">Session complete</p>
+      <div class="qs-stats" id="qs-stats"></div>
+      <div class="rocky-quote" id="rocky-summary-quote" style="display:none"></div>
+      <button class="qs-close-btn" onclick="closeQuiz()">Done</button>
+    </div>
+  </div>
+</div>
+
+<div id="tooltip"></div>
+
+<!-- DELETE-CARD CONFIRMATION DIALOG -->
+<div id="bank-delete-overlay">
+  <div id="bank-delete-modal">
+    <h3>Remove this question?</h3>
+    <p>The question is deleted from your bank. Tell us why so Rocky can do better next time — only your reason is saved, never the question text.</p>
+    <div class="bd-reasons">
+      <label class="bd-reason"><input type="radio" name="bd-reason" value="not relevant" checked> Not relevant</label>
+      <label class="bd-reason"><input type="radio" name="bd-reason" value="too vague"> Too vague</label>
+      <label class="bd-reason"><input type="radio" name="bd-reason" value="references project specifics"> References project specifics</label>
+      <label class="bd-reason"><input type="radio" name="bd-reason" value="other"> Other (please tell us)</label>
+    </div>
+    <textarea id="bd-other-text" placeholder="What was wrong with this question?"></textarea>
+    <div class="bd-actions">
+      <button class="bd-cancel" onclick="bankDeleteClose()">Cancel</button>
+      <button class="bd-confirm" id="bd-confirm-btn" onclick="bankDeleteConfirm()">Remove</button>
+    </div>
+  </div>
+</div>
+
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>
