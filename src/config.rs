@@ -53,11 +53,11 @@ struct TomlFile {
 
 #[derive(Debug, Deserialize)]
 struct TeachSection {
-    /// Student-mode template — the user asks the LLM to teach them.
+    /// Socratic-mode template — the LLM guides you step-by-step.
     /// Placeholders: {topic} {question} {answer} {clue} {domain}
     student_prompt: Option<String>,
-    /// Teacher-mode template — the user explains the topic to the LLM
-    /// (Feynman technique). Same placeholders.
+    /// Feynman-mode template — you explain the topic to the LLM.
+    /// Same placeholders.
     teacher_prompt: Option<String>,
     /// Backwards-compatible alias for student_prompt.
     prompt: Option<String>,

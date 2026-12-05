@@ -1833,7 +1833,7 @@ function renderPathfinderHtml(n) {
       <p class="panel-label" style="margin-top:0">🧭 Path from Known</p>
       <p style="font-size:11px;color:#8892a4;margin:4px 0">No path in your PKG connects what you already know (≥ 60%) to this topic yet.</p>
       <div class="path-actions">
-        <button class="path-act-btn" data-action="agent-teacher" data-topic="${escapeHtml(n.topic)}">Bridge in Agent (Teach)</button>
+        <button class="path-act-btn" data-action="agent-socratic" data-topic="${escapeHtml(n.topic)}">Bridge in Agent (Socratic)</button>
       </div>
     </div>`;
   }
@@ -1872,7 +1872,7 @@ function buildPathfinderInner(idx) {
     <div class="path-actions">
       <button class="path-act-btn" data-action="path-chart">📍 Chart on Map</button>
       <button class="path-act-btn" data-action="path-flashcards">Flashcards</button>
-      <button class="path-act-btn" data-action="path-teach">Teach Path</button>
+      <button class="path-act-btn" data-action="path-socratic">Socratic Path</button>
       <button class="path-act-btn" data-action="path-feynman">Feynman Path</button>
     </div>`;
 }
@@ -2003,7 +2003,7 @@ function openDetailPanel(n) {
         </div>
       </div>`;
       }).join('')
-    : bankHeader + `<p style="font-size:11px;color:#555e7a;margin-top:6px">No questions yet — use <b>Teach</b> or <b>Feynman</b> below to study and add cards.</p>`;
+    : bankHeader + `<p style="font-size:11px;color:#555e7a;margin-top:6px">No questions yet — use <b>Socratic</b> or <b>Feynman</b> below to study and add cards.</p>`;
   // "Last updated" = last_encountered (most recent commit / conversation
   // touch). Falls back to last_reviewed when the topic has only ever been
   // touched via reviews.
@@ -2038,7 +2038,7 @@ function openDetailPanel(n) {
     <button class="panel-quiz-btn" data-action="quiz-node" data-node-id="${escapeHtml(n.id)}">Flashcard drill</button>
     <div style="display:flex;gap:6px;margin-top:6px">
       <button class="panel-quiz-btn" style="margin-top:0;flex:1;background:#1e2340;border:1px solid #303652" data-action="agent-quiz" data-topic="${escapeHtml(n.topic)}" title="Copy /rocky-quiz prompt for your coding agent">Quiz</button>
-      <button class="panel-quiz-btn" style="margin-top:0;flex:1;background:#1a2e28;border:1px solid #1d9e75" data-action="agent-teacher" data-topic="${escapeHtml(n.topic)}" title="Copy /rocky-quiz --mode teacher prompt for Socratic walkthrough">Teach</button>
+      <button class="panel-quiz-btn" style="margin-top:0;flex:1;background:#1a2e28;border:1px solid #1d9e75" data-action="agent-socratic" data-topic="${escapeHtml(n.topic)}" title="Copy /rocky-quiz --mode socratic prompt for Socratic walkthrough">Socratic</button>
       <button class="panel-quiz-btn" style="margin-top:0;flex:1;background:#2b233a;border:1px solid #8b6cd9" data-action="agent-feynman" data-topic="${escapeHtml(n.topic)}" title="Copy /rocky-quiz --mode feynman prompt — explain this topic without jargon">Feynman</button>
     </div>
     <button class="panel-discard-btn" data-id="${escapeHtml(n.id)}" data-topic="${escapeHtml(n.topic)}" onclick="panelDiscardClick(this)" title="Move this topic to the Recycle Bin">🗑 Discard topic</button>`;
@@ -2119,7 +2119,7 @@ document.addEventListener('click', (ev) => {
     case 'warp-node':      if (t.dataset.nodeId) warpFromPanel(t.dataset.nodeId); break;
     case 'quiz-node':      if (t.dataset.nodeId) startQuizNodes([t.dataset.nodeId]); break;
     case 'agent-quiz':     if (t.dataset.topic) copyAgentPrompt('quiz', [t.dataset.topic], t); break;
-    case 'agent-teacher':  if (t.dataset.topic) copyAgentPrompt('teacher', [t.dataset.topic], t); break;
+    case 'agent-socratic':  if (t.dataset.topic) copyAgentPrompt('socratic', [t.dataset.topic], t); break;
     case 'agent-feynman':  if (t.dataset.topic) copyAgentPrompt('feynman', [t.dataset.topic], t); break;
     case 'path-select': {
       activeDetailPathIdx = parseInt(t.dataset.pathIdx || '0', 10) || 0;
@@ -2133,9 +2133,9 @@ document.addEventListener('click', (ev) => {
       if (ch && ch.length > 1) startQuizNodes(ch.slice(1).map(s => s.id));
       break;
     }
-    case 'path-teach': {
+    case 'path-socratic': {
       const ch = activeDetailPaths[activeDetailPathIdx];
-      if (ch && ch.length > 1) copyAgentPrompt('teacher', ch.slice(1).map(s => s.topic), t);
+      if (ch && ch.length > 1) copyAgentPrompt('socratic', ch.slice(1).map(s => s.topic), t);
       break;
     }
     case 'path-feynman': {
@@ -2559,8 +2559,8 @@ let teachMode = (localStorage.getItem('teachMode') === 'teacher') ? 'teacher' : 
 
 function teachModeTip() {
   return teachMode === 'teacher'
-    ? 'Teacher mode — you explain the topic, the LLM critiques (Feynman). Click to switch to Student.'
-    : 'Student mode — the LLM teaches you. Click to switch to Teacher.';
+    ? 'Feynman mode — you explain the topic, the LLM critiques. Click to switch to Socratic.'
+    : 'Socratic mode — the LLM guides you step-by-step. Click to switch to Feynman.';
 }
 
 function toggleTeachMode(ev) {
@@ -3683,8 +3683,8 @@ function quizFromQueue() {
 
 function copyAgentPrompt(mode, topicNames, btn) {
   const quoted = topicNames.map(t => `"${String(t).replace(/"/g, '\\"')}"`).join(' ');
-  const cmd = mode === 'teacher'
-    ? `/rocky-quiz --mode teacher ${quoted}`
+  const cmd = (mode === 'socratic' || mode === 'teacher')
+    ? `/rocky-quiz --mode socratic ${quoted}`
     : mode === 'feynman'
       ? `/rocky-quiz --mode feynman ${quoted}`
       : `/rocky-quiz ${quoted}`;
