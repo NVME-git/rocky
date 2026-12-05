@@ -24,15 +24,10 @@ const I = {
 };
 
 export const sections: Section[] = [
-  { slug: 'introduction',      title: 'What is Rocky?', icon: I.home },
-  { slug: 'installation',      title: 'Installation',   icon: I.download },
-  { slug: 'quick-start',       title: 'Quick Start',    icon: I.rocket },
-  { slug: 'commands',          title: 'Commands',       icon: I.terminal },
-  { slug: 'configuration',     title: 'Configuration',  icon: I.settings },
-  { slug: 'how-it-works',      title: 'How It Works',   icon: I.tree },
-  { slug: 'sync-and-backup',   title: 'Sync & Backup',  icon: I.sync },
-  { slug: 'obsidian',          title: 'Obsidian',       icon: I.hub },
-  { slug: 'demo',              title: 'Demo',           icon: I.play },
-  { slug: 'voice',             title: 'Voice',          icon: I.mic },
-  { slug: 'references',        title: 'References',     icon: I.book },
+  { slug: 'introduction',    title: 'Why Rocky Exists',                icon: I.home },
+  { slug: 'quick-start',     title: 'Install & Quick Start',           icon: I.rocket },
+  { slug: 'how-it-works',    title: 'How It Works, Commands & Config', icon: I.tree },
+  { slug: 'sync-and-backup', title: 'Sync, Backup & Obsidian',         icon: I.sync },
+  { slug: 'demo',            title: 'Demo',                            icon: I.play },
+  { slug: 'references',      title: 'References & Research',           icon: I.book },
 ];
