@@ -2,9 +2,9 @@
 title: "Why Rocky Exists"
 order: 1
 ---
-**You can outsource research, code writing, and conceptual modeling to AI agents — but you cannot outsource your own judgment or your responsibility.**
+**You can outsource research, code writing, and conceptual modeling to AI agents — but you cannot outsource your own understanding, judgment, or responsibility.**
 
-Rocky exists to fight AI skill atrophy and keep you honest about the decisions and judgment calls your agents act on behalf of.
+Understanding comes first, then judgment, then responsibility. Rocky exists to fight AI skill atrophy and keep you honest about the decisions and judgment calls your agents act on behalf of.
 
 ![Rocky Dashboard](screenshots/rocky-dashboard.png)
 
