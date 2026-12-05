@@ -60,21 +60,28 @@ vague AND so this topic is shallow," which is a category error).
    state. The user can re-invoke `/rocky-review` after fixing the
    underlying issue.
 
-4. **Print one fused summary** to the user, format:
+4. **Back up the PKG (if sync is configured).** Run `rocky sync --status`
+   first. If `~/.rocky` is a git repo (not `"not a git repo"`), run
+   `rocky sync --push` to export `pkg.json` + Markdown notes, commit,
+   and push to the configured GitHub remote. If pushing fails (offline
+   or auth), note that the local commit succeeded and push can be retried
+   later — do not fail the review.
+
+5. **Print one fused summary** to the user, format:
 
    ```
    /rocky-review complete.
 
-     PKG  · Checkpointed N commits → M new topics, K merged
-            (J cross-project), Q questions, E edges.
+     PKG     · Checkpointed N commits → M new topics, K merged
+               (J cross-project), Q questions, E edges.
      Prompts · Rescored N prompts. Avg <score>, lift +<N> vs heuristic.
-                Top pattern: <one-line synthesis>.
+               Top pattern: <one-line synthesis>.
+     Sync    · Pushed PKG to <remote>/<branch>. (or: local commit only / not configured)
    ```
 
-   Two lines, two domains, no preamble. The user already knows what
-   they invoked.
+   Three lines, no preamble. The user already knows what they invoked.
 
-5. **Suggest** `rocky view` for the live PKG graph + PromptIQ trend tab.
+6. **Suggest** `rocky view` for the live PKG graph + PromptIQ trend tab.
 
 ## Rules
 
