@@ -294,6 +294,7 @@ pub fn run(cli: Cli) -> Result<()> {
             show_edges(&db, stats)?;
         }
         Some(Cmd::View) => {
+            print_version_mismatch_warnings();
             server::run(&db, &cfg)?;
         }
         Some(Cmd::Feedback) => {
@@ -475,6 +476,17 @@ pub(crate) fn nudge_if_context_stale(db: &Db) {
             "!".truecolor(239, 159, 39),
             reason
         );
+    }
+}
+
+pub(crate) fn print_version_mismatch_warnings() {
+    let mut warnings = Vec::new();
+    if let Some(w) = crate::hooks::check_git_hook_version() {
+        warnings.push(w);
+    }
+    warnings.extend(crate::skills::check_skills_version_mismatches());
+    for w in warnings {
+        println!("  {} {w}", "!".truecolor(239, 159, 39));
     }
 }
 

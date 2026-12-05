@@ -52,6 +52,7 @@ pub(crate) fn show_stats(db: &Db, cfg: &Config, p: &personality::Personality) ->
     }
 
     nudge_if_context_stale(db);
+    print_version_mismatch_warnings();
 
     let session = Session::new(
         Db::open(&cfg.db_path, &cfg.pkg_dir)?,

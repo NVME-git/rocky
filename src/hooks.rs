@@ -13,6 +13,51 @@ fn rocky_bin_path() -> String {
 
 const ROCKY_HOOK_START: &str = "# rocky-managed-start";
 const ROCKY_HOOK_END: &str = "# rocky-managed-end";
+const ROCKY_HOOK_VERSION_PREFIX: &str = "# rocky-hook-version: ";
+pub const ROCKY_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Extract the `# rocky-hook-version: <ver>` stamp from a hook script, if present.
+pub fn parse_hook_version(contents: &str) -> Option<&str> {
+    contents.lines().find_map(|line| {
+        line.trim()
+            .strip_prefix(ROCKY_HOOK_VERSION_PREFIX)
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+    })
+}
+
+/// Check if the current git repo's `post-commit` hook references Rocky with a
+/// missing or mismatched version compared to the running binary.
+pub fn check_git_hook_version() -> Option<String> {
+    let root = local_log::repo_root();
+    let hook_path = local_log::git_post_commit_hook_path();
+    check_git_hook_version_in(&root, &hook_path, ROCKY_VERSION)
+}
+
+pub fn check_git_hook_version_in(
+    root: &std::path::Path,
+    hook_path: &std::path::Path,
+    expected_version: &str,
+) -> Option<String> {
+    if !root.join(".git").exists() || !hook_path.exists() {
+        return None;
+    }
+    let contents = std::fs::read_to_string(hook_path).ok()?;
+    if !contents.contains("rocky") {
+        return None;
+    }
+    match parse_hook_version(&contents) {
+        Some(ver) if ver == expected_version => None,
+        Some(ver) => Some(format!(
+            "Git post-commit hook in {} is v{ver} (binary is v{expected_version}) — run `rocky install git` to update.",
+            root.display()
+        )),
+        None => Some(format!(
+            "Git post-commit hook in {} has no version stamp (binary is v{expected_version}) — run `rocky install git` to update.",
+            root.display()
+        )),
+    }
+}
 
 fn shell_quote_path(p: &str) -> String {
     if p.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '-' | '_' | ':')) {
@@ -307,18 +352,52 @@ pub fn install_git_hook() -> Result<(bool, String)> {
     let bin = rocky_bin_path();
     let quoted_bin = shell_quote_path(&bin);
     let cmd = format!("{quoted_bin} post-commit");
-    let block = format!("{ROCKY_HOOK_START}\n{cmd}\n{ROCKY_HOOK_END}\n");
+    let block = format!(
+        "{ROCKY_HOOK_START}\n{ROCKY_HOOK_VERSION_PREFIX}{ROCKY_VERSION}\n{cmd}\n{ROCKY_HOOK_END}\n"
+    );
 
     if hook_path.exists() {
         let existing = std::fs::read_to_string(&hook_path)?;
         if existing.contains(ROCKY_HOOK_START) || existing.contains("rocky post-commit") {
-            return Ok((false, "queue-mode git hook already installed".into()));
+            if parse_hook_version(&existing) == Some(ROCKY_VERSION) {
+                return Ok((false, format!("queue-mode git hook already up to date (v{ROCKY_VERSION})")));
+            }
+            // Refresh managed block (or unversioned post-commit line) with the current version stamp.
+            let updated = if let (Some(s), Some(e)) =
+                (existing.find(ROCKY_HOOK_START), existing.find(ROCKY_HOOK_END))
+                && s < e
+            {
+                let after_end = e + ROCKY_HOOK_END.len();
+                let tail = existing[after_end..].strip_prefix('\n').unwrap_or(&existing[after_end..]);
+                format!("{}{block}{tail}", &existing[..s])
+            } else {
+                let mut kept: Vec<&str> = existing
+                    .lines()
+                    .filter(|l| !l.contains("rocky post-commit"))
+                    .collect();
+                let mut out = kept.join("\n");
+                if !out.is_empty() {
+                    out.push('\n');
+                }
+                out.push_str(&block);
+                let _ = &mut kept;
+                out
+            };
+            std::fs::write(&hook_path, updated)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&hook_path, std::fs::Permissions::from_mode(0o755));
+            }
+            local_log::ensure_gitignored()?;
+            return Ok((true, format!("git hook updated to v{ROCKY_VERSION}")));
         }
         // Replace any prior `rocky diff` invocation with the managed queue block
         if existing.contains("rocky diff") || existing.contains(&format!("{bin} diff")) {
+            let block_no_nl = block.trim_end_matches('\n');
             let updated = existing
-                .replace(&format!("{bin} diff"), &format!("{ROCKY_HOOK_START}\n{cmd}\n{ROCKY_HOOK_END}"))
-                .replace("rocky diff", &format!("{ROCKY_HOOK_START}\n{cmd}\n{ROCKY_HOOK_END}"));
+                .replace(&format!("{bin} diff"), block_no_nl)
+                .replace("rocky diff", block_no_nl);
             std::fs::write(&hook_path, updated)?;
             #[cfg(unix)]
             {
@@ -348,6 +427,34 @@ pub fn install_git_hook() -> Result<(bool, String)> {
     }
     local_log::ensure_gitignored()?;
     Ok((true, "git post-commit hook installed in queue mode".into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hook_version_check_detects_missing_and_mismatched_stamps() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join(".git/hooks")).unwrap();
+        let hook = root.join(".git/hooks/post-commit");
+
+        // Legacy unversioned rocky hook
+        std::fs::write(&hook, "#!/bin/sh\nrocky diff\n").unwrap();
+        assert!(check_git_hook_version_in(root, &hook, "0.2.0").unwrap().contains("no version stamp"));
+
+        // Older versioned hook
+        std::fs::write(
+            &hook,
+            "#!/bin/sh\n# rocky-managed-start\n# rocky-hook-version: 0.1.0\nrocky post-commit\n# rocky-managed-end\n",
+        )
+        .unwrap();
+        assert!(check_git_hook_version_in(root, &hook, "0.2.0").unwrap().contains("v0.1.0"));
+
+        // Matching version -> no warning
+        assert!(check_git_hook_version_in(root, &hook, "0.1.0").is_none());
+    }
 }
 
 // ── skill-facing CLI primitives ──────────────────────────────────────────────
