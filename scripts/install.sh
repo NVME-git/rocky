@@ -112,6 +112,7 @@ case ":$PATH:" in
   *":$INSTALL_DIR:"*) ;;
   *)
     printf '\n  \033[1;33m!\033[0m Add %s to your PATH:\n' "$INSTALL_DIR"
+    # shellcheck disable=SC2016
     printf '    export PATH="%s:$PATH"\n' "$INSTALL_DIR"
     ;;
 esac
