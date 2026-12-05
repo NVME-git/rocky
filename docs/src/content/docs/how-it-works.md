@@ -1,81 +1,91 @@
 ---
-title: "How Rocky Works"
-order: 6
+title: "How It Works, Commands & Config"
+order: 3
 ---
-## The pipeline at a glance
+## The pipeline & memory model
 
-Rocky doesn't extract topics one commit at a time. It batches diffs across a whole working session, pairs them with the Claude Code transcript and a cached project summary, and produces **rich nodes with a question bank** (~4 implication-grounded Q+A+clue triples each) — driven by an agent already sitting in your editor.
+1. **Queue on commit (`rocky post-commit`):** Every commit quietly appends its SHA, message, and diff to a local SQLite queue — no LLM call, no slowdown.
+2. **Session-end synthesis (`/rocky-review`):** Your coding agent reads the queued commits + conversation context, deduplicates against your existing PKG, extracts atomic topics, adds question banks and edges (`implies`, `depends_on`, `conflicts_with`), and marks the queue drained.
+3. **FSRS spaced repetition:** Every topic tracks stability, difficulty, retrievability, and mastery (`recall_now = retrievability × mastery`). New unreviewed topics get a **48-hour grace period** so shipping code never immediately tanks your Rocky IQ.
+4. **Your own words first & Pathfinder:** Flashcards and topic drawers highlight your own recorded answers and feedback; Rocky's reference answer collapses once you've scored well (`>= 0.65`). In the Explorer / Topic Detail drawer, the **Goal-Directed Pathfinder** charts the shortest path from topics you already own to any target gap.
 
-| Stage | What happens | Where |
+---
+
+## Agent skills
+
+Invoke these inside Antigravity (AGY), Claude Code, or OpenCode:
+
+| Skill | When to use | What it does |
 |---|---|---|
-| `rocky explore` | Reads CLAUDE.md / README / docs / recent commits and synthesises a **project context** summary cached at `~/.rocky/summaries/<repo>.txt` | Run once per project, again after major shape changes |
-| `rocky post-commit` (queue mode) | Silently appends the latest commit's diff to a per-project queue. **No LLM call.** | Wired by `rocky install all` / `rocky install git` |
-| `/rocky-review` (agent skill, **default**) | Umbrella — runs `/rocky-checkpoint` then `/rocky-promptiq` back-to-back, prints one fused summary. Two passes deliberately stay sequential so the agent's evaluative stance (generative vs critical) doesn't bleed across them. | Invoked inside AGY, Claude Code, or OpenCode at end of session |
-| `/rocky-checkpoint` (agent skill) | Drains the diff queue, reads the active session's transcript, and writes nodes + **generic question banks** straight into the PKG. Stripped of repo-specific identifiers so the same question still works when the topic resurfaces in a different project. Uses the **global** dedup list — same topic across two projects becomes one node with `repos[]` accumulating. | Called by `/rocky-review`. Call directly from CI after every push. |
-| `/rocky-promptiq` (agent skill) | Walks recent prompts, scores each against the 100-point prompting-quality rubric, writes the result via `rocky prompt-eval`. Refines the heuristic baseline with judgment the heuristic can't apply. | Called by `/rocky-review`. Call directly on a slower CI cadence (weekly cron). |
-| `/rocky-quiz` (agent skill) | Drills either the weakest topics (`rocky due --domain/--repo`) or a curated topic list copied from `rocky view`. Supports `--mode quiz` (cold recall), `--mode teacher` (Socratic mental-model walkthrough with live repo context), and `--mode feynman` (user teaches the agent in plain English without jargon), then persists reviews (`rocky review`) and new cards (`rocky add-question`). | Invoked inside your coding agent any time |
-| `/rocky-backfill` (agent skill) | Seeds the PKG from a project's existing git history. Same extract-and-question loop as `/rocky-checkpoint` but driven by `rocky checkpoint history` instead of the post-commit queue, so it works on repos installed *after* the commits happened. | Invoked once per repo when adopting Rocky on an existing project |
-
-The motivation: a single commit message like *"feat: rotate refresh tokens"* is too thin a context to ground good questions in. By batching at session end, the extractor has the project summary, the actual diffs, **and** the agent's reasoning trail. And by running inside your coding agent rather than shelling out to a separate LLM from `rocky view` or a git hook, per-turn latency and duplicate API keys drop to zero.
-
-### Inspecting, curating & drilling
-
-`rocky view` is the zero-LLM visual atlas — see **Quick Start → Step 3** for screenshots. Use it to explore the Knowledge Map, filter the Review Queue (including **🧭 Frontier** for weak topics adjacent to Known concepts), chart **Goal-Directed Paths (*Known → Target*)** with primary and alternative starting anchors, run **User's Own Words First** flashcards + spoken self-check (`✗ / ~ / ✓ / ★`, with AI reference answers tucked behind a toggle), and copy curated `/rocky-quiz`, `--mode teacher`, or `--mode feynman` handoffs into your coding agent whenever you want deep Socratic teaching with live codebase context.
-
-### Cross-project dedup
-
-When the checkpoint skill extracts topics, it's fed the **global** topic list (across every project Rocky knows about) and asked to reuse exact names where a new finding is semantically equivalent. The result: a topic like *Token Rotation* lives as one node with a `repos[]` array that accumulates as the same idea reappears in another codebase.
-
-```
-▸ refactor: surface is_rotated helper for refresh token reuse checks
-  ◇ Token Rotation (existing — encounter +1, repos: [taskify, home-bank])
-
-Done. 0 new topic(s), 1 encounter update(s).
-```
-
-The web UI's **Project** field on a topic shows everywhere it's appeared. Layer-2 (semantic dedup via embeddings + cosine, beyond today's lexical Jaccard) is a planned enhancement.
+| `/rocky-review` | End of session (default) | Runs `/rocky-checkpoint` then `/rocky-promptiq`, prints a 2-line summary |
+| `/rocky-checkpoint` | After commits / CI | Extracts topics, questions, and edges from queued diffs |
+| `/rocky-quiz` | Anytime | Studies due or named topics in `--mode quiz` (default), `--mode socratic`, or `--mode feynman` |
+| `/rocky-promptiq` | Periodic / via review | Scores unscored prompts against the PromptIQ rubric |
+| `/rocky-backfill` | Once on an existing repo | Seeds your PKG from historical git commits |
 
 ---
 
-## How the PKG classifies topics
+## CLI commands
 
-Every topic has a **recall** score: `recall_now = retrievability × mastery`.
+### Daily & UI
+* `rocky view` — Launches the local web UI (`ROCKY_BIND` / `ROCKY_TOKEN` supported for headless/remote use). Warns if local hooks or skills are behind the binary version.
+* `rocky stats` — Prints PKG health (`Known`, `Fading`, `Gaps/weak`), weakest topic, and any hook/skill version mismatches.
+* `rocky list [--domain ...] [--repo ...] [--json]` — Lists topics.
+* `rocky inspect <topic>` — Shows full FSRS state, edges, and question bank for a topic.
+* `rocky dedupe [--dry-run] [--auto]` — Merges near-duplicate topics.
+* `rocky explore [--force]` — Refreshes the cached project summary.
+* `rocky install <all|git|skills|hook|prompt>` / `rocky uninstall <...>` — Manages hooks and skills.
 
-- **Retrievability (R)** — FSRS freshness from spaced repetition. Decays with time since the last review. Decays slower when stability is high (you've demonstrated solid understanding).
-- **Mastery (M)** — mean of the last 3 review scores (default 0.5 if you've never been quizzed). Captures *how well you've actually been answering*, not just how recently.
+### Skill & automation primitives (no LLM calls)
+`rocky due`, `rocky topic`, `rocky add-topic`, `rocky add-question`, `rocky add-edge`, `rocky review`, `rocky set-domain`, `rocky delete-topic`, `rocky context`, `rocky checkpoint <diff|mark|history>`, `rocky prompt*`.
 
-**Recall lifecycle:**
-
-1. **Topic created** → stability set by kind (Concept 4.0, Pattern 2.5, Implementation 1.5), mastery defaults to 0.5
-2. **Topic reviewed** → score 0.0 to 1.0 is recorded. Stability rises if score ≥ 0.65; it floors at 1.0 + difficulty bumps if score < 0.4. The new score replaces the oldest in the last-3 mastery window.
-3. **Over time** → R decays. M is sticky until you take another quiz.
-4. **Classification:**
-   - recall ≥ 0.6 → **Known** — skipped automatically
-   - 0.3 ≤ recall < 0.6 → **Fading** — surfaced as a review candidate
-   - recall < 0.3 → **Gap** — full Socratic Q&A from the question bank
-
-The multiplicative model is the point: a freshly-reviewed topic where you got the question wrong (R high, M low) is still a gap. Freshness alone doesn't count as knowing.
+*(Legacy standalone CLI LLM flows like `rocky diff` and `rocky quiz` remain available if you configure `[llm]` directly, though the agent-skill workflow is the default.)*
 
 ---
 
-## Domain taxonomy
+## Configuration
 
-Every topic is assigned to one of 13 domains when it's first extracted. Domains group topics in the PKG into subfolders and are used for Obsidian graph view clustering.
+Rocky loads `~/.config/rocky/config.toml` (global) and `./.rocky.toml` (safe project-local overrides):
 
-| Domain | Examples |
-|---|---|
-| Language | Rust lifetimes, Python decorators, Go channels |
-| Database | SQL indexes, Redis TTL, Postgres transactions |
-| Auth | JWT, OAuth2, RBAC, session tokens |
-| API | REST design, GraphQL, WebSockets |
-| Frontend | React hooks, DOM events, CSS layout |
-| DevOps | Docker networking, CI/CD pipelines |
-| Architecture | Event sourcing, retry patterns, microservices |
-| Performance | Caching strategies, query optimisation |
-| Security | OWASP, encryption, input validation |
-| Testing | Unit vs integration, mocking, TDD |
-| Tooling | Build systems, package managers |
-| Data | Algorithms, data structures, ML concepts |
-| Other | Anything that doesn't fit above |
+```toml
+[llm]
+provider = "claude"            # "claude" or "ollama" (only needed for standalone CLI mode)
+model = "claude-sonnet-4-6"
+ollama_base_url = "http://localhost:11434"
 
-Use `rocky classify` to assign domains to any older topics that predate this feature.
+[session]
+daily_budget = 3
+min_gap_minutes = 120
+
+[export]
+pkg_dir = "~/.rocky/pkg"       # set to an Obsidian vault folder to sync Markdown notes
+
+[edges]
+reuse = "off"                  # "off" | "14d" | "5s"
+
+[privacy]
+strict = false                 # restrict external LLM calls on sensitive repos
+
+[ui]
+personality = true             # Rocky's voice and ASCII art
+
+[sync]
+enabled = false
+auto_commit = true
+remote = "origin"
+branch = "main"
+```
+
+---
+
+## Voice (spoken self-check)
+
+The `🎤` button on flashcards in `rocky view` lets you speak your answer aloud and compare your own transcribed words against the card using local `whisper.cpp` (zero cloud calls).
+
+Install local Whisper support:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/NVME-git/rocky/main/scripts/install-whisper.sh | bash
+```
+
+This adds a `[voice]` block to `~/.config/rocky/config.toml` pointing to `whisper-cli` and the downloaded local model.

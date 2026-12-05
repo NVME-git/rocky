@@ -1,6 +1,6 @@
 ---
 title: "References & Research"
-order: 11
+order: 6
 ---
 Rocky's design is informed by research and practitioner perspectives on learning, memory, and the impact of AI on technical skill. This section collects both Rocky's internal architecture decisions and external sources that shaped features.
 
