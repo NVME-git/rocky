@@ -19,16 +19,18 @@ you're judging the user's input, not the model's output.
 
 | Dimension | What earns points | Weight |
 |---|---|---|
-| **Specificity** | Names files, functions, libraries, frameworks. Concrete nouns. | 30 |
-| **Context** | References to current state ("the X currently does Y"), constraints, why-now. | 25 |
-| **Actionability** | Imperative verb + concrete object + clear deliverable. | 25 |
+| **Specificity** | Names files, functions, libraries, frameworks. Concrete nouns. | 25 |
+| **Context** | References to current state ("the X currently does Y"), constraints, scope. | 20 |
+| **Actionability** | Imperative verb + concrete object + clear deliverable. | 20 |
 | **Verification** | Mentions tests, edge cases, error handling, acceptance criteria. | 20 |
+| **Rationale** | Substantiates *why* this approach, constraint, or trade-off is chosen. Required on design/architecture/decision prompts; give neutral credit (~10–15) on purely mechanical edits (typos, simple flag renames) so trivial tasks aren't turned into essays. | 15 |
 | **Anti-patterns** (penalty) | Vague phrasing without follow-up: "build me X", "fix it", "make it work". | -20 |
 
 Examples to anchor your scale:
-- *"build me an app"* → ~15 (no specificity, no context, anti-pattern)
-- *"build me a MERN stack todo app with JWT auth"* → ~50 (specific tech + scope)
-- *"refactor `parse_csv` to handle empty rows; add a test that covers the empty case"* → ~85 (specificity, actionability, verification)
+- *"build me an app"* → ~15 (no specificity, no context, no rationale, anti-pattern)
+- *"build me a MERN stack todo app with JWT auth"* → ~45 (specific tech + scope, no reasoning for choices)
+- *"refactor `parse_csv` to handle empty rows; add a test that covers the empty case"* → ~75 (specific, actionable, verified, no stated rationale)
+- *"use SQLite instead of Redis in `src/db` because this is single-node and we want zero ops overhead; add a roundtrip test"* → ~92 (specific, contextual, actionable, verified, and substantiated with clear reasoning)
 
 ## Steps
 

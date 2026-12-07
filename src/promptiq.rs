@@ -119,6 +119,7 @@ pub struct HeuristicScore {
     pub context: i64,
     pub actionability: i64,
     pub verification: i64,
+    pub rationale: i64,
     pub anti_pattern_penalty: i64,
 }
 
@@ -132,7 +133,7 @@ pub fn heuristic_score(text: &str) -> Option<HeuristicScore> {
     let word_count = words.len();
     let char_count = trimmed.chars().count();
 
-    // Specificity (max 30): file paths, symbol-like identifiers, framework/lib refs.
+    // Specificity (max 25): file paths, symbol-like identifiers, framework/lib refs.
     let mut specificity: i64 = 0;
     let path_hits = trimmed.matches('/').count() + trimmed.matches('\\').count();
     let dot_ext_hits = ["src/", ".rs", ".ts", ".js", ".py", ".go", ".tsx", ".html", ".css", ".md", ".sql", ".json", ".toml", ".yaml", ".yml"]
@@ -150,36 +151,36 @@ pub fn heuristic_score(text: &str) -> Option<HeuristicScore> {
                           "kubernetes", "docker", "terraform", "ollama", "claude", "anthropic", "openai",
                           "rust", "python", "typescript", "golang", "java"]
         .iter().filter(|k| lower.contains(*k)).count();
-    if path_hits >= 1 { specificity += 8; }
-    if dot_ext_hits >= 1 { specificity += 8; }
-    if backtick_spans >= 1 { specificity += 6; }
-    if camel_or_snake >= 1 { specificity += 4; }
-    if frameworks_hit >= 1 { specificity += 4; }
-    specificity = specificity.min(30);
+    if path_hits >= 1 { specificity += 7; }
+    if dot_ext_hits >= 1 { specificity += 7; }
+    if backtick_spans >= 1 { specificity += 5; }
+    if camel_or_snake >= 1 { specificity += 3; }
+    if frameworks_hit >= 1 { specificity += 3; }
+    specificity = specificity.min(25);
 
-    // Context (max 25): length above threshold + state-reference cues.
+    // Context (max 20): length above threshold + state-reference cues.
     let mut context: i64 = 0;
-    if char_count >= 60 { context += 7; }
-    if char_count >= 200 { context += 8; }
-    let context_cues = ["currently", "right now", "today", "the current", "as of", "because", "since",
+    if char_count >= 60 { context += 6; }
+    if char_count >= 200 { context += 6; }
+    let context_cues = ["currently", "right now", "today", "the current", "as of",
                         "the existing", "in production", "in our", "the system", "the app", "in main"]
         .iter().filter(|k| lower.contains(*k)).count();
-    if context_cues >= 1 { context += 5; }
-    if context_cues >= 2 { context += 5; }
-    context = context.min(25);
+    if context_cues >= 1 { context += 4; }
+    if context_cues >= 2 { context += 4; }
+    context = context.min(20);
 
-    // Actionability (max 25): imperative verbs, explicit deliverables.
+    // Actionability (max 20): imperative verbs, explicit deliverables.
     let mut actionability: i64 = 0;
     let verbs = ["add", "remove", "delete", "fix", "refactor", "implement", "build", "create",
                  "update", "modify", "rename", "extract", "inline", "move", "split",
                  "wire", "expose", "document", "test", "ensure", "make sure", "convert", "migrate"];
     let verb_hits = verbs.iter().filter(|v| lower.contains(*v)).count();
-    if verb_hits >= 1 { actionability += 10; }
-    if verb_hits >= 2 { actionability += 5; }
-    let deliverable_cues = ["should", "must", "needs to", "expected to", "so that", "in order to", "such that"];
+    if verb_hits >= 1 { actionability += 8; }
+    if verb_hits >= 2 { actionability += 4; }
+    let deliverable_cues = ["should", "must", "needs to", "expected to", "such that"];
     let deliv_hits = deliverable_cues.iter().filter(|k| lower.contains(*k)).count();
-    if deliv_hits >= 1 { actionability += 10; }
-    actionability = actionability.min(25);
+    if deliv_hits >= 1 { actionability += 8; }
+    actionability = actionability.min(20);
 
     // Verification (max 20): tests, edge cases, error handling, acceptance criteria.
     let mut verification: i64 = 0;
@@ -189,6 +190,17 @@ pub fn heuristic_score(text: &str) -> Option<HeuristicScore> {
     if v_hits >= 1 { verification += 10; }
     if v_hits >= 2 { verification += 10; }
     verification = verification.min(20);
+
+    // Rationale (max 15): substantiates *why* this approach, constraint, or trade-off is chosen.
+    let mut rationale: i64 = 0;
+    let rationale_cues = [
+        "because", "since", "so that", "in order to", "tradeoff", "trade-off",
+        "instead of", "rather than", "otherwise", "to avoid", "to prevent", "due to", "the reason",
+    ];
+    let r_hits = rationale_cues.iter().filter(|k| lower.contains(*k)).count();
+    if r_hits >= 1 { rationale += 9; }
+    if r_hits >= 2 { rationale += 6; }
+    rationale = rationale.min(15);
 
     // Anti-patterns (penalty up to -20): vague phrasing without follow-up.
     let mut penalty: i64 = 0;
@@ -202,7 +214,7 @@ pub fn heuristic_score(text: &str) -> Option<HeuristicScore> {
     if word_count <= 4 && specificity == 0 { penalty -= 8; }
     penalty = penalty.max(-20);
 
-    let mut total = specificity + context + actionability + verification + penalty;
+    let mut total = specificity + context + actionability + verification + rationale + penalty;
     total = total.clamp(0, 100);
 
     Some(HeuristicScore {
@@ -211,6 +223,7 @@ pub fn heuristic_score(text: &str) -> Option<HeuristicScore> {
         context,
         actionability,
         verification,
+        rationale,
         anti_pattern_penalty: penalty,
     })
 }
@@ -222,6 +235,7 @@ pub fn heuristic_top_issue(_text: &str, s: &HeuristicScore) -> String {
     if s.specificity < 6      { return "weak: no file/function/framework references".into(); }
     if s.actionability < 6    { return "weak: no clear deliverable".into(); }
     if s.context < 4          { return "weak: no context — what's the state?".into(); }
+    if s.rationale < 6        { return "could add: why this approach or trade-off?".into(); }
     if s.verification < 4     { return "could add: how would you verify the change?".into(); }
     String::new()
 }
@@ -651,6 +665,17 @@ mod tests {
         let substantive = "/plan refactor `parse_csv` in `src/parser.rs` to handle empty rows and add a unit test";
         assert!(!is_conversational_or_command_noise(substantive));
         let score = heuristic_score(substantive).expect("should score substantive /plan prompt");
-        assert!(score.total >= 50, "expected high score for specific prompt, got {}", score.total);
+        assert!(score.total >= 45, "expected high score for specific prompt, got {}", score.total);
+    }
+
+    #[test]
+    fn rationale_rewards_substantiated_reasoning() {
+        let bare = "Use SQLite in `src/db/mod.rs` and add a unit test";
+        let reasoned = "Use SQLite instead of Redis in `src/db/mod.rs` because this is single-node and we want zero ops overhead; add a unit test";
+        let s_bare = heuristic_score(bare).unwrap();
+        let s_reasoned = heuristic_score(reasoned).unwrap();
+        assert_eq!(s_bare.rationale, 0);
+        assert!(s_reasoned.rationale >= 9, "expected rationale points, got {}", s_reasoned.rationale);
+        assert!(s_reasoned.total > s_bare.total);
     }
 }
